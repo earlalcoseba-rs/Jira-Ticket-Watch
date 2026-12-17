@@ -720,10 +720,10 @@ function Measure-TextHeight([string]$t, [Drawing.Font]$font, [int]$width) {
     [Windows.Forms.TextRenderer]::MeasureText($t, $font, (New-Object Drawing.Size $width, 0), $flags).Height
 }
 
-# macOS look (2026-12-17): large rounded corners and a hairline border. The window is cut to a rounded
+# macOS look (2026-12-17): rounded corners (4 px, at Earl's request) and a hairline border. The window is cut to a rounded
 # shape itself because Windows does not round borderless windows in every session, and cannot draw a
 # soft shadow around a custom shape, so there is no shadow.
-$CardRadius = 14
+$CardRadius = 4    # Earl asked for 4 px corners (2026-12-17)
 function Get-RoundPath([int]$w, [int]$h, [int]$r) {
     $d = [Math]::Max(2, 2 * $r)
     $path = New-Object Drawing.Drawing2D.GraphicsPath
