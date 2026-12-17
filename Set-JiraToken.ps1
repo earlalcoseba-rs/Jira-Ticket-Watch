@@ -101,7 +101,8 @@ $token | ConvertFrom-SecureString | Set-Content $tokenPath
 # your email and Jira name go into your settings (the app adds the other settings on its first run)
 $s = if (Test-Path $settings) { Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json } else { New-Object psobject }
 # foreach ($kv in @(@('JiraEmail', $email), @('MyName', [string]$me.displayName))) {   # before 2026-12-17
-foreach ($kv in @(@('JiraSite', $site), @('JiraEmail', $email), @('MyName', [string]$me.displayName))) {
+# 2026-12-17: MyAccountId too, so a change of account doesn't keep the previous person's id (the app leaves out "your own" updates by it)
+foreach ($kv in @(@('JiraSite', $site), @('JiraEmail', $email), @('MyName', [string]$me.displayName), @('MyAccountId', [string]$me.accountId))) {
     if ($s.PSObject.Properties[$kv[0]]) { $s.($kv[0]) = $kv[1] } else { $s | Add-Member NoteProperty $kv[0] $kv[1] }
 }
 ConvertTo-Json -InputObject $s -Depth 4 | Set-Content -Encoding UTF8 $settings

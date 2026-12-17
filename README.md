@@ -33,6 +33,7 @@ A small tray app that checks Jira every 30 seconds and shows a notification card
 ## Use it
 - **Start:** double-click `Start Jira Ticket Watch.cmd`. An envelope icon appears in the system tray (it may be under the ^ overflow arrow).
 - **Tray icon menu:** Recent updates (double-click the icon), Today's briefing, Your tickets, Check now, Dismiss all notifications, Pause notifications, Theme, Settings, Open Jira, Exit.
+- **Settings window** (since 2026-12-17; before, Settings opened `settings.json` in Notepad): sign-in (opens `Set-JiraToken.ps1`), projects to always include, names to ignore, @mentions, check interval, cards shown at once, card solidity, sound, briefing on/off, time and weekdays, theme. Save writes only those keys to `settings.json` and applies them at once; "Edit the settings file..." opens the raw file for the rest. `JiraTicketWatch.ps1 -ShowSettings` opens it in the running app.
 - **Re-send a missed notification:** `JiraTicketWatch.ps1 -Once -LookbackHours 2 -OnlyKey REP-1941`. **Sample card:** `JiraTicketWatch.ps1 -TestToast`.
 - **Start at sign-in:** run `Install-Autostart.ps1` once. Undo it with `Install-Autostart.ps1 -Remove`.
 

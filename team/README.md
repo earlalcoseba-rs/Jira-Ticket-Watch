@@ -30,7 +30,7 @@ That's it. The app starts right away and every time you sign in to Windows. Look
 - You get a card for:
   - comments and changes on tickets assigned to you or reported by you
   - a ticket being assigned to you, or reassigned away from you
-  - any project you list in `AlwaysIncludeProjects` in **Settings…**, for example your IT help desk project
+  - any project you list under **Always include projects** in **Settings…**, for example your IT help desk project
   - @mentions of you on tickets you watch
 - Your own comments and changes are left out.
 - During **Do not disturb**, a presentation or a full-screen app, cards wait and appear afterwards.
@@ -50,7 +50,7 @@ Right-click the envelope icon:
 - **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
 - **Check now**, **Dismiss all notifications**, **Pause notifications**.
 - **Theme:** Light, Dark or Match Windows.
-- **Settings…:** for example `BriefingTime`, `CardSound`, `CardOpacity`, `MaxVisibleCards` and `CheckEverySeconds`. Changes apply on the next check.
+- **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, and the theme. Changes apply when you click **Save**. **Edit the settings file…** at the bottom opens the raw file for anything else.
 - **Open Jira**, **Exit**.
 
 To see a sample card, run:

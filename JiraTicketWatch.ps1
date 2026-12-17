@@ -28,6 +28,7 @@
   Sample:   ... -TestToast                              (one sample card in the running app)
   Re-send:  ... -Once -LookbackHours 2 -OnlyKey REP-1941   (a missed notification, as a card)
   Briefing: ... -Briefing                                (open it now)   ... -Once -Briefing (print it)
+  Settings: ... -ShowSettings                            (open the settings window in the running app)
 #>
 [CmdletBinding()]
 param(
@@ -36,7 +37,8 @@ param(
     [switch]$NoToast,           # with -Once: print only, no notifications
     [switch]$TestToast,         # show one sample notification and exit
     [string]$OnlyKey,           # with -Once: only this ticket, e.g. REP-1941 (re-sends a missed notification)
-    [switch]$Briefing           # open today's briefing in the running app; with -Once: print its rows instead
+    [switch]$Briefing,          # open today's briefing in the running app; with -Once: print its rows instead
+    [switch]$ShowSettings       # open the settings window in the running app (2026-12-17)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1022,6 +1024,9 @@ function Invoke-CardTick {
                 }
                 catch { Write-Log "Could not read a card from the inbox: $($_.Exception.Message)"; Remove-Item $file.FullName -ErrorAction SilentlyContinue }
             }
+            # -ShowSettings from another window asks this app to open its settings window (2026-12-17)
+            $sr = Join-Path $InboxDir 'settings.request'
+            if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; Show-SettingsWindow }
         }
         if ($script:CardOrder.Count -or (Test-BriefingOpen)) {
             $quiet = Test-QuietTime
@@ -1482,6 +1487,207 @@ function Show-TicketsWindow {
     $ui.Form.Show(); $ui.Form.Activate()
 }
 
+# ---------------------------------------------------------------- settings window (added 2026-12-17)
+# Settings... used to open settings.json in Notepad. This window covers the everyday settings in the cards' look
+# (light or dark, 4 px corners). The sign-in (Jira site, email, token) is changed with Set-JiraToken.ps1, which checks
+# it with Jira before saving it. "Edit the settings file" still opens the raw file for everything else.
+function Test-SettingsOpen { [bool]($script:SettingsForm -and -not $script:SettingsForm.IsDisposed) }
+
+function Format-TimeChoice([string]$hhmm) {
+    try { [datetime]::ParseExact($hhmm, 'HH:mm', [Globalization.CultureInfo]::InvariantCulture).ToString('h:mm tt', [Globalization.CultureInfo]::InvariantCulture) } catch { $hhmm }
+}
+
+function Set-InputStyle($c) {
+    $c.BackColor = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(58, 58, 60) } else { [Drawing.Color]::White }
+    $c.ForeColor = $script:P.Text
+    $c.Font = Get-UiFont Text 9.5
+    $c
+}
+
+function New-SettingsCheck([string]$Text, [bool]$On, [int]$Width) {
+    $c = New-Object Windows.Forms.CheckBox
+    $c.Text = $Text; $c.Checked = $On; $c.UseMnemonic = $false; $c.AutoSize = $false; $c.Size = New-Object Drawing.Size $Width, 24
+    $c.Font = Get-UiFont Text 9.5; $c.ForeColor = $script:P.Text; $c.BackColor = $script:P.Back
+    $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderColor = $script:P.Muted
+    $c
+}
+
+function New-SettingsNumber([int]$Min, [int]$Max, $Value, [int]$Width) {
+    $n = Set-InputStyle (New-Object Windows.Forms.NumericUpDown)
+    $n.Minimum = $Min; $n.Maximum = $Max; $n.BorderStyle = 'FixedSingle'; $n.Width = $Width; $n.TextAlign = 'Right'
+    $v = $Min; try { $v = [int]$Value } catch { }
+    $n.Value = [Math]::Min($Max, [Math]::Max($Min, $v))
+    $n
+}
+
+function New-SettingsCombo([string[]]$Items, [int]$Selected, [int]$Width) {
+    $c = Set-InputStyle (New-Object Windows.Forms.ComboBox)
+    $c.DropDownStyle = 'DropDownList'; $c.FlatStyle = 'Flat'; $c.Width = $Width; $c.MaxDropDownItems = 12
+    foreach ($i in $Items) { [void]$c.Items.Add($i) }
+    $c.SelectedIndex = [Math]::Max(0, [Math]::Min($Items.Count - 1, $Selected))
+    $c
+}
+
+function Add-SettingsHeading($f, [string]$Text, [int]$y) {
+    $h = New-CardLabel $Text (Get-UiFont Semibold 10.5) ($script:P.Title); $h.SetBounds(24, $y, 300, 22)
+    $line = New-Object Windows.Forms.Label; $line.BackColor = $script:P.Sep; $line.SetBounds(24, $y + 25, $f.Width - 48, 1)
+    $f.Controls.AddRange(@($h, $line))
+    $y + 36
+}
+
+# a row: label on the left, the control on the right, an optional gray hint under the control; returns the next row's y
+function Add-SettingsRow($f, [string]$Label, $Ctl, [int]$y, [string]$Hint) {
+    if ($Label) { $l = New-CardLabel $Label (Get-UiFont Text 9.5) ($script:P.Text); $l.SetBounds(24, $y + 3, 190, 22); $f.Controls.Add($l) }
+    $Ctl.Location = New-Object Drawing.Point 224, $y
+    $f.Controls.Add($Ctl)
+    $next = $y + [Math]::Max(32, $Ctl.Height + 8)
+    if ($Hint) { $h = New-CardLabel $Hint (Get-UiFont Text 8.5) ($script:P.Muted); $h.SetBounds(225, $next - 6, $f.Width - 249, 18); $f.Controls.Add($h); $next += 16 }
+    $next
+}
+
+function Show-SettingsWindow {
+    if (Test-SettingsOpen) { $script:SettingsForm.Activate(); return }
+    $script:S = Get-Settings
+    $S0 = $script:S
+    $W = 560; $cw = $W - 224 - 24
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon
+    $f.Text = "$AppName - settings"; $f.BackColor = $script:P.Back; $f.Width = $W; $f.KeyPreview = $true; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $ui = @{}
+
+    # title bar: drag anywhere on it to move the window; the round x closes without saving
+    $title = New-CardLabel 'Settings' (Get-UiFont Semibold 13) ($script:P.Title); $title.SetBounds(24, 16, 300, 30)
+    $sub = New-CardLabel $AppName (Get-UiFont Text 9) ($script:P.Muted); $sub.SetBounds(25, 44, 300, 18)
+    $close = New-CloseCircle { $this.FindForm().Close() }
+    $close.SetBounds($W - 34, 12, 20, 20); $close.Visible = $true
+    $startDrag = { param($sender, $evt) if ($evt.Button -eq 'Left') { $script:SettingsDrag = @{ Mouse = [Windows.Forms.Cursor]::Position; Form = $sender.FindForm().Location } } }
+    $doDrag = { param($sender, $evt)
+        if ($evt.Button -eq 'Left' -and $script:SettingsDrag) {
+            $p = [Windows.Forms.Cursor]::Position; $d = $script:SettingsDrag
+            $sender.FindForm().Location = New-Object Drawing.Point ($d.Form.X + $p.X - $d.Mouse.X), ($d.Form.Y + $p.Y - $d.Mouse.Y)
+        } }
+    foreach ($c in @($f, $title, $sub)) { $c.add_MouseDown($startDrag); $c.add_MouseMove($doDrag) }
+    $f.Controls.AddRange(@($close, $title, $sub))
+    $y = 76
+
+    # Jira
+    $y = Add-SettingsHeading $f 'Jira' $y
+    $who = if (Test-JiraToken) { $n = if ($S0.MyName) { $S0.MyName } else { $S0.JiraEmail }; "$n ($($S0.JiraEmail))`non $($S0.JiraSite)" } else { 'Not set up yet: the app needs your Jira site, email and an API token.' }
+    $signed = New-CardLabel $who (Get-UiFont Text 9.5) ($script:P.Text); $signed.Size = New-Object Drawing.Size $cw, 40
+    $y = Add-SettingsRow $f 'Signed in as' $signed $y ''
+    $signin = New-PillButton $(if (Test-JiraToken) { 'Change sign-in...' } else { 'Set up sign-in...' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 140 28
+    $signin.add_Click({
+            # Set-JiraToken checks the site, email and token with Jira and saves them; the app picks them up on its next check
+            Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $AppDir 'Set-JiraToken.ps1')`""
+            $this.FindForm().Close() })
+    $y = Add-SettingsRow $f '' $signin $y 'Opens a window that checks your sign-in with Jira'
+    $ui.Projects = Set-InputStyle (New-Object Windows.Forms.TextBox); $ui.Projects.BorderStyle = 'FixedSingle'; $ui.Projects.Width = $cw
+    $ui.Projects.Text = (@($S0.AlwaysIncludeProjects) -join ', ')
+    $y = Add-SettingsRow $f 'Always include projects' $ui.Projects $y 'Project keys, comma-separated, for example HELPDESK'
+    $ui.Ignore = Set-InputStyle (New-Object Windows.Forms.TextBox); $ui.Ignore.BorderStyle = 'FixedSingle'; $ui.Ignore.Width = $cw
+    $ui.Ignore.Text = (@($S0.IgnoreActors) -join ', ')
+    $y = Add-SettingsRow $f 'Ignore updates from' $ui.Ignore $y 'Names, comma-separated, for example Automation for Jira'
+    $ui.Mentions = New-SettingsCheck 'Alert when someone @mentions me' ([bool]$S0.IncludeMentionsOnOtherTickets) $cw
+    $y = Add-SettingsRow $f '' $ui.Mentions $y 'On tickets you watch, as well as your own'
+
+    # Notifications
+    $y = Add-SettingsHeading $f 'Notifications' ($y + 6)
+    $ui.Every = New-SettingsNumber 15 600 $S0.CheckEverySeconds 70
+    $sec = New-CardLabel 'seconds' (Get-UiFont Text 9.5) ($script:P.Muted); $sec.SetBounds(224 + 78, $y + 3, 100, 22); $f.Controls.Add($sec)
+    $y = Add-SettingsRow $f 'Check Jira every' $ui.Every $y ''
+    $ui.MaxCards = New-SettingsNumber 1 10 $S0.MaxVisibleCards 70
+    $y = Add-SettingsRow $f 'Cards shown at once' $ui.MaxCards $y 'More than this collapse into "+N more"'
+    $ui.Opacity = New-Object Windows.Forms.TrackBar
+    $ui.Opacity.Minimum = 50; $ui.Opacity.Maximum = 100; $ui.Opacity.TickStyle = 'None'; $ui.Opacity.AutoSize = $false
+    $ui.Opacity.Size = New-Object Drawing.Size ($cw - 60), 28; $ui.Opacity.BackColor = $script:P.Back; $ui.Opacity.SmallChange = 5; $ui.Opacity.LargeChange = 5
+    $op = 85; try { $op = [int]([double]$S0.CardOpacity * 100) } catch { }
+    $ui.Opacity.Value = [Math]::Min(100, [Math]::Max(50, $op))
+    $ui.OpacityText = New-CardLabel "$($ui.Opacity.Value)%" (Get-UiFont Text 9.5) ($script:P.Text)
+    $ui.OpacityText.TextAlign = 'MiddleRight'; $ui.OpacityText.SetBounds(224 + $cw - 52, $y + 2, 52, 22); $f.Controls.Add($ui.OpacityText)
+    $ui.Opacity.add_ValueChanged({ $this.FindForm().Tag.OpacityText.Text = "$($this.Value)%" })
+    $y = Add-SettingsRow $f 'Card solidity' $ui.Opacity $y '100% is solid; lower shows what is behind the cards'
+    $ui.Sound = New-SettingsCheck 'Play a sound when a card appears' ([bool]$S0.CardSound) $cw
+    $y = Add-SettingsRow $f '' $ui.Sound $y ''
+
+    # Morning briefing
+    $y = Add-SettingsHeading $f 'Morning briefing' ($y + 6)
+    $ui.Briefing = New-SettingsCheck 'Show a briefing of my open tickets' ([bool]$S0.Briefing) $cw
+    $y = Add-SettingsRow $f '' $ui.Briefing $y ''
+    $times = New-Object Collections.ArrayList
+    for ($m = 0; $m -lt 1440; $m += 30) { [void]$times.Add(('{0:00}:{1:00}' -f [Math]::Floor($m / 60), ($m % 60))) }
+    $cur = [string]$S0.BriefingTime
+    if ($cur -match '^\d:\d\d$') { $cur = "0$cur" }
+    if ($cur -match '^\d\d:\d\d$' -and -not $times.Contains($cur)) { [void]$times.Add($cur); $times.Sort() }
+    $ui.Times = @($times)
+    $ti = $times.IndexOf($cur); if ($ti -lt 0) { $ti = $times.IndexOf('08:00') }
+    $ui.Time = New-SettingsCombo @($ui.Times | ForEach-Object { Format-TimeChoice $_ }) $ti 120
+    $y = Add-SettingsRow $f 'Time' $ui.Time $y 'If your PC is off then, it shows the next time the app runs'
+    $ui.Weekdays = New-SettingsCheck 'Weekdays only (Monday to Friday)' ([bool]$S0.BriefingWeekdaysOnly) $cw
+    $y = Add-SettingsRow $f '' $ui.Weekdays $y ''
+
+    # Appearance
+    $y = Add-SettingsHeading $f 'Appearance' ($y + 6)
+    $themeIndex = switch (([string]$S0.Theme).ToLower()) { 'light' { 0 } 'dark' { 1 } default { 2 } }
+    $ui.Theme = New-SettingsCombo @('Light', 'Dark', 'Match Windows') $themeIndex 160
+    $y = Add-SettingsRow $f 'Theme' $ui.Theme $y ''
+
+    # footer: a line for problems, the raw file for everything else, Cancel and Save
+    $ui.Error = New-CardLabel '' (Get-UiFont Text 9) ([Drawing.Color]::FromArgb(255, 69, 58)); $ui.Error.SetBounds(24, $y + 2, $W - 48, 20)
+    $y += 28
+    $raw = New-CardLabel 'Edit the settings file...' (Get-UiFont Text 9) ($script:P.Link); $raw.Cursor = 'Hand'; $raw.SetBounds(24, $y + 5, 180, 20)
+    $raw.add_Click({ Start-Process notepad.exe -ArgumentList "`"$SettingsPath`""; $this.FindForm().Close() })
+    $cancel = New-PillButton 'Cancel' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 96 - 8 - 96) $y 96 30
+    $cancel.add_Click({ $this.FindForm().Close() })
+    $save = New-PillButton 'Save' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($W - 24 - 96) $y 96 30
+    $save.add_Click({ Save-SettingsWindow $this.FindForm() })
+    $f.Controls.AddRange(@($ui.Error, $raw, $cancel, $save))
+    $f.Height = $y + 30 + 22
+
+    # Esc closes without saving; Enter saves (except while a list is open)
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.KeyCode -eq 'Enter' -and -not ($sender.ActiveControl -is [Windows.Forms.ComboBox] -and $sender.ActiveControl.DroppedDown)) { $evt.SuppressKeyPress = $true; Save-SettingsWindow $sender } })
+    $f.Tag = $ui
+    $f.add_Shown({ $this.ActiveControl = $null })   # open with nothing selected, so no text is highlighted
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $script:SettingsForm = $f
+    $f.Show(); $f.Activate()
+}
+
+function Save-SettingsWindow($f) {
+    $ui = $f.Tag
+    $projects = @(($ui.Projects.Text -split '[,;\s]+') | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ })
+    $bad = @($projects | Where-Object { $_ -notmatch '^[A-Z][A-Z0-9_]+$' })
+    if ($bad.Count) { $ui.Error.Text = "'$($bad[0])' doesn't look like a project key (letters and numbers, like HELPDESK)."; [void]$ui.Projects.Focus(); return }
+    $ignore = @(($ui.Ignore.Text -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $values = [ordered]@{
+        AlwaysIncludeProjects         = $projects
+        IgnoreActors                  = $ignore
+        IncludeMentionsOnOtherTickets = [bool]$ui.Mentions.Checked
+        CheckEverySeconds             = [int]$ui.Every.Value
+        MaxVisibleCards               = [int]$ui.MaxCards.Value
+        CardOpacity                   = [Math]::Round($ui.Opacity.Value / 100.0, 2)
+        CardSound                     = [bool]$ui.Sound.Checked
+        Briefing                      = [bool]$ui.Briefing.Checked
+        BriefingTime                  = [string]$ui.Times[$ui.Time.SelectedIndex]
+        BriefingWeekdaysOnly          = [bool]$ui.Weekdays.Checked
+        Theme                         = @('light', 'dark', 'system')[$ui.Theme.SelectedIndex]
+    }
+    try {
+        # only the settings on this form change; the rest of the file (sign-in, names, JQL) is kept as it is
+        $o = if (Test-Path $SettingsPath) { Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json } else { New-Object psobject }
+        foreach ($k in $values.Keys) { if ($o.PSObject.Properties[$k]) { $o.$k = $values[$k] } else { $o | Add-Member NoteProperty $k $values[$k] } }
+        ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+    }
+    catch { $ui.Error.Text = "Could not save the settings: $($_.Exception.Message)"; return }
+    Write-Log 'Settings saved'
+    $script:S = Get-Settings
+    if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
+    $f.Close()
+    Update-Theme   # redraws open cards and the briefing with the new theme, solidity and card count
+}
+
 # ---------------------------------------------------------------- the check loop
 function Invoke-Check {
     try {
@@ -1558,6 +1764,16 @@ if ($Briefing) {
     return
 }
 
+if ($ShowSettings) {
+    if (Test-AppRunning) {
+        New-Item -ItemType Directory -Force $InboxDir | Out-Null
+        Set-Content -Path (Join-Path $InboxDir 'settings.request') -Value '' -Encoding ASCII
+        'Asked the running app to open its settings.'
+    }
+    else { 'The tray app is not running. Start it first (Start Jira Ticket Watch.cmd).' }
+    return
+}
+
 if ($Once) {
     $script:Shown = @{}
     $since = (Get-Date).ToUniversalTime().AddHours(-$LookbackHours)
@@ -1609,7 +1825,8 @@ foreach ($opt in @(@('Light', 'light'), @('Dark', 'dark'), @('Match Windows', 's
 }
 $miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checked = ($it.Tag -eq ([string]$script:S.Theme).ToLower()) } })
 [void]$menu.Items.Add($miTheme)
-[void]$menu.Items.Add('Settings...', $null, { Start-Process notepad.exe -ArgumentList "`"$SettingsPath`"" })
+# [void]$menu.Items.Add('Settings...', $null, { Start-Process notepad.exe -ArgumentList "`"$SettingsPath`"" })   # before 2026-12-17: the raw file
+[void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
 [void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Exit', $null, {
