@@ -1,0 +1,1578 @@
+<#
+  Jira Ticket Watch
+  -----------------
+  Sits in the system tray and checks Jira every 30 seconds for new comments and changes on
+  the tickets assigned to you or reported by you (plus HELPDESK requests, and @mentions on
+  tickets you watch). No Outlook needed. Each update shows a card in the bottom-right corner
+  that stays until you close it. Show more reads the whole note; Open ticket opens Jira.
+  Weekdays at 8:00 it also shows a briefing of your open tickets.
+
+  Written by Claude on 2026-12-17 for Earl Alcoseba, from Jira Mail Watcher (which read Jira
+  emails in classic Outlook). Which updates count, and why, lives in JiraEvents.ps1.
+  Needs a Jira API token: run Set-JiraToken.ps1 once.
+
+  Files
+    JiraTicketWatch.ps1        this app
+    JiraEvents.ps1             which Jira updates become notifications (tested by tests\JiraEvents.Tests.ps1)
+    settings.json             your settings (created on first run, safe to edit)
+    seed-tickets.json          your tickets as of 2026-12-16, used on first run only
+    %LOCALAPPDATA%\JiraTicketWatch\
+        tickets.json           the live list of your tickets
+        history.csv            every notification shown
+        jira-token.bin         Jira API token (required), encrypted for your Windows login only
+        watcher.log            errors
+        cards.json             notification cards still open (shown again after a restart)
+
+  Run it:   Start Jira Ticket Watch.cmd
+  Test it:  powershell -NoProfile -ExecutionPolicy Bypass -File JiraTicketWatch.ps1 -Once -LookbackHours 24
+  Sample:   ... -TestToast                              (one sample card in the running app)
+  Re-send:  ... -Once -LookbackHours 2 -OnlyKey REP-1941   (a missed notification, as a card)
+  Briefing: ... -Briefing                                (open it now)   ... -Once -Briefing (print it)
+#>
+[CmdletBinding()]
+param(
+    [switch]$Once,              # scan one time, print what would be notified, change nothing, then exit (notifies only with -OnlyKey)
+    [double]$LookbackHours = 1, # with -Once: how far back to scan
+    [switch]$NoToast,           # with -Once: print only, no notifications
+    [switch]$TestToast,         # show one sample notification and exit
+    [string]$OnlyKey,           # with -Once: only this ticket, e.g. REP-1941 (re-sends a missed notification)
+    [switch]$Briefing           # open today's briefing in the running app; with -Once: print its rows instead
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBasic
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Notification cards (added 2026-12-16): a window that stays on top without taking the keyboard
+# focus away from what you are typing, plus the Windows call that says whether Do not disturb,
+# a presentation or a full-screen app is on.
+$script:CardsAvailable = $true
+try {
+    if (-not ('JMW.CardForm' -as [type])) {
+        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+namespace JMW {
+    public class CardForm : Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008;   // no activate, tool window (not in Alt+Tab), topmost
+                return cp;
+            }
+        }
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            try { int round = 2; DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { }   // Windows 11 rounded corners
+        }
+    }
+    public static class Shell {
+        [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+    }
+}
+'@
+    }
+}
+catch { $script:CardsAvailable = $false }
+
+$AppName  = 'Jira Ticket Watch'
+$AppId    = 'ADH.JiraTicketWatch'
+$AppDir   = $PSScriptRoot
+$StateDir = Join-Path $env:LOCALAPPDATA 'JiraTicketWatch'
+New-Item -ItemType Directory -Force $StateDir | Out-Null
+
+# 2026-12-16, team version: settings live with each person's own data, in %LOCALAPPDATA%\JiraTicketWatch.
+# Earl's original copy keeps using the settings.json next to the script, if it is there.
+# $SettingsPath = Join-Path $AppDir 'settings.json'
+$SettingsPath = if (Test-Path (Join-Path $AppDir 'settings.json')) { Join-Path $AppDir 'settings.json' } else { Join-Path $StateDir 'settings.json' }
+$SeedPath     = Join-Path $AppDir 'seed-tickets.json'
+$TicketsPath  = Join-Path $StateDir 'tickets.json'
+$StatePath    = Join-Path $StateDir 'state.json'
+$HistoryPath  = Join-Path $StateDir 'history.csv'
+$TokenPath    = Join-Path $StateDir 'jira-token.bin'
+$LogPath      = Join-Path $StateDir 'watcher.log'
+$IconPngPath  = Join-Path $StateDir 'icon.png'
+$CardsPath    = Join-Path $StateDir 'cards.json'   # notification cards still open, shown again after a restart
+$InboxDir     = Join-Path $StateDir 'inbox'        # -TestToast / -Once -OnlyKey drop cards here for the running app
+
+$Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
+$Dot   = [string][char]0x00B7   # middle dot
+
+. (Join-Path $AppDir 'JiraEvents.ps1')   # which Jira updates become notifications, and why
+
+# first run on a PC that had Jira Mail Watcher: bring over its settings, token, ticket list and history
+function Copy-FromMailWatcher {
+    $old = Join-Path $env:LOCALAPPDATA 'JiraMailWatcher'
+    if (-not (Test-Path $old)) { return }
+    if ((Test-Path (Join-Path $StateDir 'settings.json')) -or (Test-Path $TokenPath) -or (Test-Path $TicketsPath)) { return }
+    $copied = @()
+    foreach ($f in 'settings.json', 'jira-token.bin', 'tickets.json', 'history.csv') {
+        $src = Join-Path $old $f
+        if (Test-Path $src) { Copy-Item $src (Join-Path $StateDir $f); $copied += $f }
+    }
+    $sp = Join-Path $StateDir 'settings.json'
+    if (Test-Path $sp) {
+        try {
+            $o = Get-Content -Raw -Encoding UTF8 $sp | ConvertFrom-Json
+            $o.PSObject.Properties.Remove('JiraSender')
+            if ($o.PSObject.Properties['CheckEverySeconds'] -and [int]$o.CheckEverySeconds -eq 15) { $o.CheckEverySeconds = 30 }
+            $o | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 $sp
+        }
+        catch { }
+    }
+    if ($copied.Count) { Write-Log "Copied settings, token and tickets from Jira Mail Watcher ($($copied -join ', '))" }
+}
+
+# ---------------------------------------------------------------- settings
+$Defaults = [ordered]@{
+    JiraSite                      = 'yourcompany.atlassian.net'
+    MyName                        = ''   # your name as Jira shows it (filled in from Jira)
+    MyAccountId                   = ''   # your Jira account id (filled in from Jira), so your own updates are left out
+    CheckEverySeconds             = 30
+    IncludeMentionsOnOtherTickets = $true
+    AlwaysIncludeProjects         = @('HELPDESK')
+    IgnoreActors                  = @()
+    MaxSeparateNotifications      = 3
+    CatchUpHours                  = 12
+    JiraEmail                     = ''
+    RefreshTicketsEveryMinutes    = 10
+    RefreshJql                    = '(assignee = currentUser() OR reporter = currentUser()) AND (statusCategory != Done OR updated >= -60d)'
+    NotificationStyle             = 'cards'   # 'cards' (stay until closed) or 'toasts' (Windows notifications)
+    MaxVisibleCards               = 5
+    CardOpacity                   = 0.85      # 1 = solid; lower = more see-through
+    CardSound                     = $true
+    Theme                         = 'system'  # 'light', 'dark' or 'system' (match Windows)
+    Briefing                      = $true     # morning briefing of your open tickets
+    BriefingTime                  = '08:00'
+    BriefingWeekdaysOnly          = $true     # Monday to Friday
+    BriefingOpacity               = 0.97      # the briefing is a list to read, so almost solid
+    BriefingJql                   = '(assignee = currentUser() OR reporter = currentUser()) AND statusCategory != Done'
+}
+
+function Get-Settings {
+    $s = [ordered]@{}
+    foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). AlwaysIncludeProjects: projects whose updates are always yours (HELPDESK = your own IT requests). CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    if (Test-Path $SettingsPath) {
+        $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
+        foreach ($p in $file.PSObject.Properties) { if (-not $p.Name.StartsWith('_')) { $s[$p.Name] = $p.Value } }
+        # a settings file made by Set-JiraToken (or an older version) gets the settings it is missing, so they can be found and edited
+        $missing = @($Defaults.Keys | Where-Object { -not $file.PSObject.Properties[$_] })
+        if ($missing.Count -and -not $script:DryRun) {
+            $out = [ordered]@{ _help = $help }
+            foreach ($p in $file.PSObject.Properties) { if ($p.Name -ne '_help') { $out[$p.Name] = $p.Value } }
+            foreach ($k in $missing) { $out[$k] = $Defaults[$k] }
+            try { ConvertTo-Json -InputObject $out -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath } catch { }
+        }
+    }
+    else {
+        $out = [ordered]@{ _help = $help }
+        foreach ($k in $Defaults.Keys) { $out[$k] = $Defaults[$k] }
+        ConvertTo-Json -InputObject $out -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+    }
+    $s.AlwaysIncludeProjects = @($s.AlwaysIncludeProjects)
+    $s.IgnoreActors          = @($s.IgnoreActors)
+    [pscustomobject]$s
+}
+
+function Write-Log([string]$msg) {
+    try { Add-Content -Encoding UTF8 -Path $LogPath -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $msg) } catch { }
+}
+
+# ---------------------------------------------------------------- tickets (yours)
+function Get-Tickets {
+    $arr = @()
+    # PowerShell 5.1 passes a JSON array down the pipeline as one object; ForEach-Object unrolls it
+    if (Test-Path $TicketsPath)  { $arr = @(Get-Content -Raw -Encoding UTF8 $TicketsPath | ConvertFrom-Json | ForEach-Object { $_ }) }
+    elseif (Test-Path $SeedPath) { $arr = @(Get-Content -Raw -Encoding UTF8 $SeedPath    | ConvertFrom-Json | ForEach-Object { $_ }) }
+    $h = @{}
+    foreach ($t in $arr) {
+        if (-not $t.Key) { continue }
+        $h[[string]$t.Key] = [pscustomobject]@{
+            Key = [string]$t.Key; Roles = @($t.Roles | Where-Object { $_ }); Summary = [string]$t.Summary
+            Status = [string]$t.Status; Source = [string]$t.Source
+        }
+    }
+    $h
+}
+
+function Save-Tickets {
+    if ($script:DryRun) { return }
+    $list = @($script:Tickets.Values | Sort-Object Key)
+    ConvertTo-Json -InputObject $list -Depth 4 | Set-Content -Encoding UTF8 $TicketsPath
+}
+
+function Add-TicketRole([string]$Key, [string]$Role, [string]$Summary, [string]$Source) {
+    $t = $script:Tickets[$Key]
+    if (-not $t) {
+        $t = [pscustomobject]@{ Key = $Key; Roles = @(); Summary = $Summary; Status = ''; Source = $Source }
+        $script:Tickets[$Key] = $t
+    }
+    if ($t.Roles -notcontains $Role) { $t.Roles = @($t.Roles) + $Role }
+    if ($Summary -and -not $t.Summary) { $t.Summary = $Summary }
+    Save-Tickets
+}
+
+function Remove-TicketRole([string]$Key, [string]$Role) {
+    $t = $script:Tickets[$Key]
+    if (-not $t) { return }
+    $t.Roles = @($t.Roles | Where-Object { $_ -ne $Role })
+    if ($t.Roles.Count -eq 0 -and $t.Source -ne 'manual') { $script:Tickets.Remove($Key) }
+    Save-Tickets
+}
+
+# Get-RoleText is in JiraEvents.ps1
+
+# ---------------------------------------------------------------- Jira (required)
+function Test-JiraToken { (Test-Path $TokenPath) -and [bool]$script:S.JiraEmail }
+
+function Get-JiraHeaders {
+    if (-not (Test-JiraToken)) { return $null }
+    $sec   = Get-Content $TokenPath | ConvertTo-SecureString
+    $bstr  = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    $auth  = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($script:S.JiraEmail):$plain"))
+    @{ Authorization = "Basic $auth"; Accept = 'application/json' }
+}
+
+# Jira comment bodies come as a tree of nodes (Atlassian Document Format); this flattens one to plain text
+function ConvertFrom-Adf($node) {
+    if ($null -eq $node) { return '' }
+    switch ([string]$node.type) {
+        'text'       { return [string]$node.text }
+        'mention'    { return [string]$node.attrs.text }
+        'emoji'      { return [string]$node.attrs.shortName }
+        'hardBreak'  { return "`n" }
+        'inlineCard' { return [string]$node.attrs.url }
+        'media'      { return '[attachment]' }
+        'rule'       { return "`n" }
+    }
+    $s = (@($node.content) | Where-Object { $_ } | ForEach-Object { ConvertFrom-Adf $_ }) -join ''
+    switch ([string]$node.type) {
+        'listItem'   { $s = '- ' + $s.Trim() + "`n" }
+        'tableCell'  { $s = $s.Trim() + ' | ' }
+        'tableHeader' { $s = $s.Trim() + ' | ' }
+        { $_ -in 'paragraph', 'heading', 'codeBlock', 'blockquote', 'tableRow', 'mediaSingle', 'mediaGroup', 'panel' } { $s = $s + "`n" }
+    }
+    $s
+}
+
+# A ticket's latest comments and change history, as Jira returns them (JiraEvents.ps1 decides what is new and yours)
+function Get-IssueActivity([string]$Key, $Headers) {
+    $base = "https://$($script:S.JiraSite)/rest/api/3"
+    $a = [pscustomobject]@{ Comments = @(); Histories = @() }
+    try {
+        $res = Invoke-RestMethod -Uri "$base/issue/$Key/comment?orderBy=-created&maxResults=50" -Headers $Headers -TimeoutSec 20
+        $a.Comments = @($res.comments)
+    }
+    catch { Write-Log "Could not read comments for ${Key}: $($_.Exception.Message)" }
+    try {
+        $first = Invoke-RestMethod -Uri "$base/issue/$Key/changelog?maxResults=1" -Headers $Headers -TimeoutSec 20
+        $start = [Math]::Max(0, [int]$first.total - 25)
+        $res   = Invoke-RestMethod -Uri "$base/issue/$Key/changelog?startAt=$start&maxResults=25" -Headers $Headers -TimeoutSec 20
+        $a.Histories = @($res.values)
+    }
+    catch { Write-Log "Could not read changes for ${Key}: $($_.Exception.Message)" }
+    $a
+}
+
+# your name and account id as Jira knows them, so the app can tell your own comments and assignments apart
+function Initialize-MyName {
+    if (($script:S.MyName -and $script:S.MyAccountId) -or -not (Test-JiraToken)) { return }
+    if ($script:NameTriedAt -and ((Get-Date) - $script:NameTriedAt).TotalMinutes -lt 10) { return }
+    $script:NameTriedAt = Get-Date
+    try {
+        $me = Invoke-RestMethod -Uri "https://$($script:S.JiraSite)/rest/api/3/myself" -Headers (Get-JiraHeaders) -TimeoutSec 20
+        if (-not $me.displayName) { return }
+        $o = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
+        foreach ($pair in @(@('MyName', [string]$me.displayName), @('MyAccountId', [string]$me.accountId))) {
+            if ($o.PSObject.Properties[$pair[0]]) { $o.($pair[0]) = $pair[1] } else { $o | Add-Member NoteProperty $pair[0] $pair[1] }
+        }
+        $o | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+        $script:S = Get-Settings
+        Write-Log "Your Jira name: $($me.displayName)"
+    }
+    catch { Write-Log "Could not read your name from Jira: $($_.Exception.Message)" }
+}
+
+function Update-TicketsFromJira([switch]$Quiet) {
+    if (-not (Test-JiraToken)) {
+        if (-not $Quiet) { [Windows.Forms.MessageBox]::Show("No Jira API token is set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once, and the app will keep your ticket list in sync with Jira.", $AppName) | Out-Null }
+        return
+    }
+    try {
+        $hdr   = Get-JiraHeaders
+        $base  = "https://$($script:S.JiraSite)/rest/api/3"
+        $myId  = (Invoke-RestMethod -Uri "$base/myself" -Headers $hdr).accountId
+
+        $found = @{}
+        $next  = $null
+        do {
+            $body = @{ jql = $script:S.RefreshJql; fields = @('summary', 'status', 'assignee', 'reporter'); maxResults = 100 }
+            if ($next) { $body.nextPageToken = $next }
+            $res = Invoke-RestMethod -Method Post -Uri "$base/search/jql" -Headers $hdr -ContentType 'application/json' -Body (ConvertTo-Json $body -Depth 4)
+            foreach ($i in $res.issues) {
+                $r = @()
+                if ($i.fields.assignee.accountId -eq $myId) { $r += 'assignee' }
+                if ($i.fields.reporter.accountId -eq $myId) { $r += 'reporter' }
+                $found[$i.key] = [pscustomobject]@{ Key = $i.key; Roles = $r; Summary = $i.fields.summary; Status = $i.fields.status.name; Source = 'jira' }
+            }
+            $next = $res.nextPageToken
+        } while ($next -and -not $res.isLast)
+
+        # keep tickets you added by hand; everything else now comes from Jira
+        foreach ($t in @($script:Tickets.Values)) { if ($t.Source -eq 'manual' -and -not $found.ContainsKey($t.Key)) { $found[$t.Key] = $t } }
+        $script:Tickets = $found
+        Save-Tickets
+        $script:LastRefresh = Get-Date
+        Write-Log "Ticket list synced from Jira: $($found.Count) tickets"
+        if (-not $Quiet) { [Windows.Forms.MessageBox]::Show("Ticket list synced from Jira: $($found.Count) tickets.", $AppName) | Out-Null }
+    }
+    catch {
+        Write-Log "Jira sync failed: $($_.Exception.Message)"
+        if (-not $Quiet) { [Windows.Forms.MessageBox]::Show("Could not sync from Jira:`n$($_.Exception.Message)", $AppName) | Out-Null }
+    }
+}
+
+# ---------------------------------------------------------------- Jira check (replaces reading Jira emails in Outlook)
+# One search for tickets changed since the last check, then each one's new comments and changes.
+# Sets $script:Status; $script:ScanOk says whether the search worked (the last-check time only moves on when it did).
+function Invoke-JiraScan([datetime]$SinceUtc) {
+    $script:ScanOk = $false
+    $h = Get-JiraHeaders
+    if (-not $h) { $script:Status = 'No Jira token. Run Set-JiraToken.ps1'; return @() }
+    if (-not $script:S.MyAccountId -and -not $script:S.MyName) { $script:Status = 'Reading your name from Jira'; return @() }
+    $base    = "https://$($script:S.JiraSite)/rest/api/3"
+    $minutes = [int][Math]::Ceiling(((Get-Date).ToUniversalTime() - $SinceUtc).TotalMinutes) + 2
+    $jql     = Get-WatchJql @($script:S.AlwaysIncludeProjects) $minutes
+    $issues  = @()
+    try {
+        $next = $null
+        do {
+            $body = @{ jql = $jql; fields = @('summary', 'status', 'project'); maxResults = 100 }
+            if ($next) { $body.nextPageToken = $next }
+            $res = Invoke-RestMethod -Method Post -Uri "$base/search/jql" -Headers $h -ContentType 'application/json' -Body (ConvertTo-Json $body -Depth 4) -TimeoutSec 30
+            $issues += @($res.issues | Where-Object { $_ })
+            $next = $res.nextPageToken
+        } while ($next -and -not $res.isLast)
+    }
+    catch {
+        $problem = Get-ScanProblem $_
+        if ($problem -ne $script:Status) { Write-Log "Jira check failed: $($_.Exception.Message)" }   # once, not every 30 seconds
+        $script:Status = $problem
+        return @()
+    }
+    $me     = @{ Name = [string]$script:S.MyName; AccountId = [string]$script:S.MyAccountId }
+    $since  = $SinceUtc.ToLocalTime()
+    $events = New-Object System.Collections.ArrayList
+    foreach ($i in $issues) {
+        try {
+            $a = Get-IssueActivity $i.key $h
+            $e = Get-JiraChangeEvent -Issue $i -Comments $a.Comments -Histories $a.Histories -Since $since -Me $me -Tickets $script:Tickets `
+                -Settings $script:S -Shown $script:Shown -Arrow $Arrow -Dot $Dot -ConvertAdf { param($n) ConvertFrom-Adf $n }
+            $t = $script:Tickets[[string]$i.key]
+            if ($t -and ($t.Summary -ne [string]$i.fields.summary -or $t.Status -ne [string]$i.fields.status.name)) {
+                $t.Summary = [string]$i.fields.summary; $t.Status = [string]$i.fields.status.name; Save-Tickets
+            }
+            if (-not $e) { continue }
+            if ($e.RoleChange -eq 'add-assignee') { Add-TicketRole $e.Key 'assignee' $e.Summary 'jira' }
+            elseif ($e.RoleChange -eq 'remove-assignee') { Remove-TicketRole $e.Key 'assignee' }
+            [void]$events.Add($e)
+        }
+        catch { Write-Log "Could not check $($i.key): $($_.Exception.Message)" }
+    }
+    $script:Status = 'Watching'
+    $script:ScanOk = $true
+    @($events | Sort-Object Time)
+}
+
+# the comment text of an update, as cards, Recent updates and history show it
+function Get-CommentText($e, [int]$Max = 0) {
+    $t = (@($e.Comments) | ForEach-Object {
+            $who = if (@($e.Comments | Select-Object -ExpandProperty Author -Unique).Count -gt 1) { "$($_.Author): " } else { '' }
+            $who + $_.Text
+        }) -join "`n`n"
+    if ($Max -gt 0 -and $t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3).TrimEnd() + '...' }
+    $t
+}
+
+# ---------------------------------------------------------------- state (comments and changes already shown, last check)
+function Get-State {
+    $script:Shown = @{}
+    $script:LastScanUtc = $null
+    if (Test-Path $StatePath) {
+        $st = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
+        if ($st.LastScanUtc) { $script:LastScanUtc = ([datetime]::Parse($st.LastScanUtc, $null, 'RoundtripKind')).ToUniversalTime() }
+        if ($st.Shown) { foreach ($p in $st.Shown.PSObject.Properties) { $script:Shown[$p.Name] = $p.Value } }
+        if ($st.LastBriefing) { $script:LastBriefing = [string]$st.LastBriefing }
+    }
+}
+
+function Save-State {
+    if ($script:DryRun) { return }
+    $cut = (Get-Date).AddDays(-30)
+    foreach ($k in @($script:Shown.Keys)) { try { if ([datetime]$script:Shown[$k] -lt $cut) { $script:Shown.Remove($k) } } catch { $script:Shown.Remove($k) } }
+    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing }
+    ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $StatePath
+}
+
+function Add-History($e) {
+    if ($script:DryRun) { return }
+    # history.csv from before 2026-12-16 has no Comment column; add it so new rows keep their text
+    if ((Test-Path $HistoryPath) -and -not ((Get-Content $HistoryPath -TotalCount 1) -match '"Comment"')) {
+        $old = @(Import-Csv -Encoding UTF8 $HistoryPath | Select-Object *, @{ n = 'Comment'; e = { '' } })
+        $old | Export-Csv -Path $HistoryPath -NoTypeInformation -Encoding UTF8
+    }
+    [pscustomobject]@{
+        Time = $e.Time.ToString('yyyy-MM-dd HH:mm'); Key = $e.Key; From = $e.Actor; What = $e.What
+        Changes = ($e.Changes -join ' | '); Why = $e.Reason; Summary = $e.Summary; EntryId = $e.EntryId; Url = $e.Url
+        Comment = (Get-CommentText $e)
+    } | Export-Csv -Path $HistoryPath -Append -NoTypeInformation -Encoding UTF8
+}
+
+# ---------------------------------------------------------------- icon + notifications
+function New-AppIcon {
+    $bmp = New-Object Drawing.Bitmap 64, 64
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
+    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, 20, 110, 120))), 2, 2, 60, 60)
+    # envelope
+    $pen = New-Object Drawing.Pen ([Drawing.Color]::White), 4
+    $g.DrawRectangle($pen, 14, 20, 36, 25)
+    $g.DrawLines($pen, [Drawing.Point[]]@((New-Object Drawing.Point 14, 20), (New-Object Drawing.Point 32, 35), (New-Object Drawing.Point 50, 20)))
+    $g.Dispose()
+    try { $bmp.Save($IconPngPath, [Drawing.Imaging.ImageFormat]::Png) } catch { }
+    [Drawing.Icon]::FromHandle($bmp.GetHicon())
+}
+
+function Register-ToastApp {
+    $k = "HKCU:\Software\Classes\AppUserModelId\$AppId"
+    if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+    Set-ItemProperty -Path $k -Name DisplayName -Value $AppName
+    Set-ItemProperty -Path $k -Name IconUri -Value $IconPngPath
+}
+
+function ConvertTo-XmlText([string]$s) { [Security.SecurityElement]::Escape($s) }
+
+function Show-Toast([string]$Title, [string[]]$Lines, [string]$Url, [string]$Attribution, [switch]$Long) {
+    try {
+        [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $texts = (@($Title) + @($Lines | Where-Object { $_ } | Select-Object -First 2) | ForEach-Object { "<text>$(ConvertTo-XmlText $_)</text>" }) -join ''
+        $attr  = if ($Attribution) { "<text placement=""attribution"">$(ConvertTo-XmlText $Attribution)</text>" } else { '' }
+        $u     = ConvertTo-XmlText $Url
+        $xml = @"
+<toast activationType="protocol" launch="$u" duration="$(if ($Long) { 'long' } else { 'short' })">
+  <visual><binding template="ToastGeneric">$texts$attr<image placement="appLogoOverride" hint-crop="circle" src="$(ConvertTo-XmlText $IconPngPath)"/></binding></visual>
+  <actions><action content="Open ticket" activationType="protocol" arguments="$u"/></actions>
+</toast>
+"@
+        $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $doc.LoadXml($xml)
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $doc
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($toast)
+    }
+    catch {
+        Write-Log "Toast failed, using tray balloon: $($_.Exception.Message)"
+        if ($script:Tray) {
+            $script:BalloonUrl = $Url
+            $script:Tray.ShowBalloonTip(10000, $Title, (($Lines | Where-Object { $_ }) -join "`n"), 'Info')
+        }
+    }
+}
+
+function Send-Notifications($events) {
+    $events = @($events | Where-Object { $_ })
+    if ($events.Count -eq 0) { return }
+    foreach ($e in $events) { Add-History $e }
+    if ($script:Paused) { return }
+    if ($script:S.NotificationStyle -eq 'toasts' -or -not $script:CardsAvailable) { Send-Toasts $events; return }
+    if ($script:IsMainApp) { Add-Cards $events; return }
+    # this is a second copy (-TestToast or -Once -OnlyKey): hand the cards to the running app
+    if (Test-AppRunning) { Send-ToRunningApp $events }
+    else { Write-Output 'The tray app is not running, so a Windows notification was shown instead of a card.'; Send-Toasts $events }
+}
+
+# Windows notifications: used when NotificationStyle is 'toasts', or when the tray app is not running
+function Send-Toasts($events) {
+    if ($events.Count -gt $script:S.MaxSeparateNotifications) {
+        $keys = @($events | Select-Object -ExpandProperty Key -Unique)
+        $url  = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString("key in ($($keys -join ','))")
+        Show-Toast "$($events.Count) Jira updates on your tickets" @(($keys -join ', '), 'Open Recent updates from the tray icon for details') $url ''
+        return
+    }
+    foreach ($e in $events) {
+        $sum = if ($e.Summary.Length -gt 70) { $e.Summary.Substring(0, 67) + '...' } else { $e.Summary }
+        $changeText = (@($e.Changes) | Select-Object -First 3) -join "`n"
+        if (@($e.Comments).Count) {
+            # Title: ticket. Body: who wrote what, then any field changes.
+            $authors = (@($e.Comments) | Select-Object -ExpandProperty Author -Unique) -join ', '
+            $internal = if (@($e.Comments | Where-Object { -not $_.Internal }).Count -eq 0) { ' (internal note)' } else { '' }
+            $title = if ($sum) { "$($e.Key) $Dot $sum" } else { "$($e.Key) $Dot $authors commented" }
+            $body  = "$authors$internal`: " + (Get-CommentText $e 450)
+            Show-Toast $title @($body, $changeText) $e.Url $e.Reason -Long
+        }
+        elseif ($changeText -and $sum) {
+            Show-Toast "$($e.Key) $Dot $sum" @("$($e.Actor) updated:`n$changeText", '') $e.Url $e.Reason -Long
+        }
+        else {
+            Show-Toast "$($e.Key) $Dot $($e.What)" @($e.Summary, $changeText) $e.Url $e.Reason
+        }
+    }
+}
+
+# ---------------------------------------------------------------- notification cards
+# One card per ticket, in the bottom-right corner, on top of other windows until you close it.
+# A new update on a ticket that already has a card is added to that card. Newer cards sit above
+# older ones; past MaxVisibleCards (or the screen height) the oldest wait behind a "+N more" line.
+# Cards stay hidden during Do not disturb, presentations and full-screen apps, then appear.
+$script:CardMap   = @{}
+$script:CardOrder = New-Object System.Collections.ArrayList   # ticket keys, oldest card first
+$script:CardTrash = New-Object System.Collections.ArrayList   # closed cards, disposed on the next tick
+$script:CardsHeld = $false
+$script:CardsPendingSound = $false
+$CardWidth   = 400
+$Teal        = [Drawing.Color]::FromArgb(20, 110, 120)
+$script:CardBorderPen = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(200, 200, 200))   # set from the theme by Set-Palette
+
+# ---------------------------------------------------------------- light / dark theme (added 2026-12-16)
+# Theme setting: 'light', 'dark' or 'system' (follows Windows' app mode). Cards and the briefing use these colors.
+function Get-ThemeName {
+    $t = ([string]$script:S.Theme).ToLower()
+    if ($t -eq 'dark' -or $t -eq 'light') { return $t }
+    if ($t -eq 'system') {
+        try { if ((Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'AppsUseLightTheme') -eq 0) { return 'dark' } } catch { }
+    }
+    'light'
+}
+
+function Set-Palette {
+    $c = { param($r, $g, $b) [Drawing.Color]::FromArgb($r, $g, $b) }
+    $name = Get-ThemeName
+    if ($name -eq 'dark') {
+        $script:P = @{
+            Back = & $c 32 33 36; Border = & $c 74 76 80; Title = & $c 242 242 242; Text = & $c 236 236 236; Body = & $c 218 218 218
+            Muted = & $c 160 162 166; Faint = & $c 175 175 175; Hover = & $c 62 64 68; StripBack = & $c 42 43 47; StripText = & $c 200 200 200
+            Sep = & $c 62 64 68; RowLine = & $c 52 54 58; Last = & $c 204 204 204; Sum2 = & $c 206 206 206
+            Accent = & $c 28 128 140; Link = & $c 96 202 212
+            ButtonBack = & $c 46 47 51; ButtonBorder = & $c 92 94 98; ButtonText = & $c 228 228 228
+            NoneBack = & $c 52 54 58; NoneFore = & $c 160 162 166; LaterBack = & $c 54 68 72; LaterFore = & $c 214 226 228
+        }
+    }
+    else {
+        $script:P = @{
+            Back = [Drawing.Color]::White; Border = & $c 200 200 200; Title = & $c 25 25 25; Text = & $c 30 30 30; Body = & $c 40 40 40
+            Muted = & $c 100 100 100; Faint = & $c 110 110 110; Hover = & $c 232 232 232; StripBack = & $c 246 246 246; StripText = & $c 70 70 70
+            Sep = & $c 225 225 225; RowLine = & $c 236 236 236; Last = & $c 55 55 55; Sum2 = & $c 60 60 60
+            Accent = $Teal; Link = $Teal
+            ButtonBack = [Drawing.Color]::White; ButtonBorder = & $c 190 190 190; ButtonText = & $c 40 40 40
+            NoneBack = & $c 242 242 242; NoneFore = & $c 120 120 120; LaterBack = & $c 228 236 238; LaterFore = & $c 45 45 45
+        }
+    }
+    $script:CardBorderPen = New-Object Drawing.Pen ($script:P.Border)
+    $script:ThemeApplied = $name
+}
+
+# redraw open cards, the strip and the briefing in the current theme
+function Update-Theme {
+    Set-Palette
+    if (-not $script:IsMainApp) { return }
+    foreach ($k in @($script:CardOrder)) { Remove-CardForm $script:CardMap[$k] }
+    if ($script:CardStrip -and -not $script:CardStrip.IsDisposed) { $script:CardStrip.Hide(); [void]$script:CardTrash.Add($script:CardStrip) }
+    $script:CardStrip = $null
+    if ((Test-BriefingOpen) -and $script:BriefingRows) {
+        $old = $script:BriefingForm
+        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        $old.Hide(); [void]$script:CardTrash.Add($old)
+    }
+    Update-CardStack
+}
+
+# the tray menu's Theme choices write the setting, so it sticks after a restart
+function Set-ThemeSetting([string]$name) {
+    try {
+        $o = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
+        if ($o.PSObject.Properties['Theme']) { $o.Theme = $name } else { $o | Add-Member NoteProperty Theme $name }
+        $o | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+    }
+    catch { Write-Log "Could not save the theme: $($_.Exception.Message)" }
+    $script:S = Get-Settings
+    Update-Theme
+}
+$Ellipsis    = [string][char]0x2026
+$CloseGlyph  = [string][char]0x2715
+
+function Test-AppRunning {
+    $m = $null
+    if ([Threading.Mutex]::TryOpenExisting("Local\$AppId", [ref]$m)) { $m.Dispose(); return $true }
+    $false
+}
+
+function ConvertTo-PlainEvent($e) {
+    [ordered]@{
+        Time = ([datetime]$e.Time).ToString('o'); Key = $e.Key; Actor = $e.Actor; What = $e.What
+        Changes = @($e.Changes | Where-Object { $_ })
+        Comments = @($e.Comments | Where-Object { $_ } | ForEach-Object { [ordered]@{ Author = $_.Author; Internal = [bool]$_.Internal; Text = $_.Text } })
+        Summary = $e.Summary; Reason = $e.Reason; Url = $e.Url; EntryId = $e.EntryId
+    }
+}
+
+function ConvertTo-CardEvent($o) {
+    $t = $o.Time
+    if ($t -isnot [datetime]) { $t = [datetime]::Parse([string]$t, $null, [Globalization.DateTimeStyles]::RoundtripKind) }
+    if ($t.Kind -eq 'Utc') { $t = $t.ToLocalTime() }
+    [pscustomobject]@{
+        Time = $t; Key = [string]$o.Key; Actor = [string]$o.Actor; What = [string]$o.What
+        Changes = @($o.Changes | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        Comments = @($o.Comments | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Author = [string]$_.Author; Internal = [bool]$_.Internal; Text = [string]$_.Text } })
+        Summary = [string]$o.Summary; Reason = [string]$o.Reason; Url = [string]$o.Url; EntryId = [string]$o.EntryId; Subject = ''
+    }
+}
+
+function Send-ToRunningApp($events) {
+    New-Item -ItemType Directory -Force $InboxDir | Out-Null
+    $tmp = Join-Path $InboxDir ([guid]::NewGuid().ToString() + '.tmp')
+    ConvertTo-Json -InputObject @($events | ForEach-Object { ConvertTo-PlainEvent $_ }) -Depth 6 | Set-Content -Encoding UTF8 $tmp
+    Rename-Item $tmp ([IO.Path]::GetFileName([IO.Path]::ChangeExtension($tmp, '.json')))
+    Write-Output "Sent $($events.Count) card(s) to the running app."
+}
+
+function Save-Cards {
+    if (-not $script:IsMainApp) { return }
+    try {
+        $all = @(foreach ($k in $script:CardOrder) { foreach ($e in $script:CardMap[$k].Events) { ConvertTo-PlainEvent $e } })
+        ConvertTo-Json -InputObject $all -Depth 6 | Set-Content -Encoding UTF8 $CardsPath
+    }
+    catch { Write-Log "Could not save open cards: $($_.Exception.Message)" }
+}
+
+function Restore-Cards {
+    if (-not (Test-Path $CardsPath)) { return }
+    try {
+        $ev = @(Get-Content -Raw -Encoding UTF8 $CardsPath | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ } | ForEach-Object { ConvertTo-CardEvent $_ })
+        if ($ev.Count) { Add-Cards $ev -Quiet }
+    }
+    catch { Write-Log "Could not restore open cards: $($_.Exception.Message)" }
+}
+
+function Test-QuietTime {
+    # 2 full-screen app, 3 full-screen game, 4 presentation mode, 6 quiet time / Do not disturb, 7 full-screen store app
+    try { $st = 0; [void][JMW.Shell]::SHQueryUserNotificationState([ref]$st); if (@(2, 3, 4, 6, 7) -contains $st) { return $true } } catch { }
+    # Windows notifications turned off altogether
+    try { if ((Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' 'NOC_GLOBAL_SETTING_TOASTS_ENABLED') -eq 0) { return $true } } catch { }
+    $false
+}
+
+function Format-CardTime([datetime]$t) {
+    if ($t.Date -eq (Get-Date).Date) { $t.ToString('h:mm tt') } else { $t.ToString('MMM d, h:mm tt') }
+}
+
+function Get-EventText($e) {
+    $parts = @()
+    $comments = @($e.Comments | Where-Object { $_ })
+    if ($comments.Count) {
+        $authors = @($comments | Select-Object -ExpandProperty Author -Unique)
+        if ($authors.Count -gt 1) { $parts += (Get-CommentText $e) }    # already names each author
+        else {
+            $internal = if (@($comments | Where-Object { -not $_.Internal }).Count -eq 0) { ' (internal note)' } else { '' }
+            $parts += "$($authors[0])$internal`: " + (Get-CommentText $e)
+        }
+    }
+    $changes = @($e.Changes | Where-Object { $_ })
+    if ($changes.Count) { $parts += $(if ($parts.Count) { $changes -join "`n" } else { "$($e.Actor) updated:`n" + ($changes -join "`n") }) }
+    if (-not $parts.Count) { $parts += $e.What }
+    (($parts -join "`n`n") -replace '(\r?\n[ \t]*){3,}', "`n`n").Trim()
+}
+
+function Get-CardText($card) {
+    $ev = @($card.Events)
+    if ($ev.Count -eq 1) { return Get-EventText $ev[0] }
+    (@($ev | Sort-Object Time -Descending | ForEach-Object { "[$(Format-CardTime $_.Time)] " + (Get-EventText $_) }) -join "`n`n")
+}
+
+function Get-ShortText([string]$t, [int]$MaxLines = 5, [int]$MaxChars = 300) {
+    $short = (@($t -split "\r?\n") | Select-Object -First $MaxLines) -join "`n"
+    if ($short.Length -gt $MaxChars) { $short = $short.Substring(0, $MaxChars) }
+    if ($short.Length -lt $t.Length) { return @{ Text = $short.TrimEnd().TrimEnd('.', ',', ';', ':').TrimEnd() + $Ellipsis; Cut = $true } }
+    @{ Text = $t; Cut = $false }
+}
+
+function Measure-TextHeight([string]$t, [Drawing.Font]$font, [int]$width) {
+    $flags = [Windows.Forms.TextFormatFlags]'WordBreak, TextBoxControl, NoPrefix'
+    [Windows.Forms.TextRenderer]::MeasureText($t, $font, (New-Object Drawing.Size $width, 0), $flags).Height
+}
+
+# rounded corners and slight see-through (added 2026-12-16 at Earl's request); the window is cut to
+# a rounded shape itself because Windows does not round borderless windows in every session
+$CardRadius = 4
+function Get-RoundPath([int]$w, [int]$h, [int]$r) {
+    $d = 2 * $r
+    $path = New-Object Drawing.Drawing2D.GraphicsPath
+    $path.AddArc(0, 0, $d, $d, 180, 90)
+    $path.AddArc($w - $d, 0, $d, $d, 270, 90)
+    $path.AddArc($w - $d, $h - $d, $d, $d, 0, 90)
+    $path.AddArc(0, $h - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+    $path
+}
+
+function Set-CardShape($f) {
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $o = 0.85
+    try { $o = [double]$script:S.CardOpacity } catch { }
+    $f.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $o))
+}
+
+function Write-CardBorder($f, [Drawing.Graphics]$g) {
+    $g.SmoothingMode = 'AntiAlias'
+    $g.DrawPath($script:CardBorderPen, (Get-RoundPath ($f.Width - 1) ($f.Height - 1) $CardRadius))
+}
+
+function New-CardLabel([string]$text, [Drawing.Font]$font, [Drawing.Color]$color) {
+    $l = New-Object Windows.Forms.Label
+    $l.UseMnemonic = $false; $l.AutoSize = $false; $l.Text = $text; $l.Font = $font; $l.ForeColor = $color; $l.BackColor = [Drawing.Color]::Transparent
+    $l
+}
+
+function New-CardForm($card) {
+    $W = $CardWidth; $pad = 18; $iw = $W - $pad - 16
+    $ev   = @($card.Events)
+    $last = $ev[-1]
+    $f = New-Object JMW.CardForm
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.BackColor = $script:P.Back; $f.Width = $W; $f.Tag = $card.Key; $f.Text = "$AppName - $($card.Key)"
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+
+    $summary = if ($last.Summary) { $last.Summary } elseif ($script:Tickets[$card.Key]) { $script:Tickets[$card.Key].Summary } else { '' }
+    $title = New-CardLabel $(if ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }) (New-Object Drawing.Font('Segoe UI Semibold', 10.5)) ($script:P.Title)
+    $title.AutoEllipsis = $true; $title.Cursor = 'Hand'; $title.SetBounds($pad, 12, $W - $pad - 44, 22)
+    $title.add_Click({ Open-CardTicket $this.FindForm().Tag })
+
+    $close = New-CardLabel $CloseGlyph (New-Object Drawing.Font('Segoe UI', 10)) ($script:P.Faint)
+    $close.TextAlign = 'MiddleCenter'; $close.Cursor = 'Hand'; $close.SetBounds($W - 38, 8, 30, 28)
+    $close.add_MouseEnter({ $this.BackColor = $script:P.Hover })
+    $close.add_MouseLeave({ $this.BackColor = [Drawing.Color]::Transparent })
+    $close.add_Click({ Remove-Card $this.FindForm().Tag })
+
+    $when = Format-CardTime $last.Time
+    $metaText = if ($ev.Count -gt 1) { "$($last.Reason) $Dot $($ev.Count) updates $Dot latest $when" } else { "$($last.Reason) $Dot $when" }
+    $meta = New-CardLabel $metaText (New-Object Drawing.Font('Segoe UI', 8.5)) ($script:P.Muted)
+    $meta.AutoEllipsis = $true; $meta.SetBounds($pad, 36, $iw, 18)
+
+    $full  = Get-CardText $card
+    $short = Get-ShortText $full
+    $shown = if ($card.Expanded) { $full } else { $short.Text }
+    $bodyFont = New-Object Drawing.Font('Segoe UI', 9.5)
+    $maxH = [int]([Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height * 0.55)
+    $h = Measure-TextHeight $shown $bodyFont $iw
+    $scroll = $h -gt $maxH
+    $lblW = $iw
+    if ($scroll) { $lblW = $iw - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 4; $h = Measure-TextHeight $shown $bodyFont $lblW }
+    $body = New-CardLabel $shown $bodyFont ($script:P.Body)
+    $body.SetBounds(0, 0, $lblW, $h + 4)
+    $panel = New-Object Windows.Forms.Panel
+    $panel.AutoScroll = $scroll
+    $panelH = [Math]::Min($h + 4, $maxH)
+    $panel.SetBounds($pad, 60, $iw, $panelH)
+    $panel.Controls.Add($body)
+    # the mouse wheel scrolls a long note
+    $body.add_MouseWheel({ param($sender, $evt)
+            $p = $sender.Parent
+            if ($p.AutoScroll) { $p.AutoScrollPosition = New-Object Drawing.Point 0, ([Math]::Max(0, - $p.AutoScrollPosition.Y - $evt.Delta)) } })
+
+    $y = 60 + $panelH + 12
+    $open = New-Object Windows.Forms.Button
+    $open.Text = 'Open ticket'; $open.FlatStyle = 'Flat'; $open.FlatAppearance.BorderSize = 0
+    $open.BackColor = $script:P.Accent; $open.ForeColor = [Drawing.Color]::White; $open.Font = New-Object Drawing.Font('Segoe UI Semibold', 9)
+    $open.Cursor = 'Hand'; $open.SetBounds($pad, $y, 104, 30); $open.TabStop = $false
+    $open.add_Click({ Open-CardTicket $this.FindForm().Tag })
+    $f.Controls.Add($open)
+    if ($short.Cut -or $card.Expanded) {
+        $more = New-Object Windows.Forms.Button
+        $more.Text = $(if ($card.Expanded) { 'Show less' } else { 'Show more' })
+        $more.FlatStyle = 'Flat'; $more.FlatAppearance.BorderColor = $script:P.ButtonBorder
+        $more.BackColor = $script:P.ButtonBack; $more.ForeColor = $script:P.ButtonText; $more.Font = New-Object Drawing.Font('Segoe UI', 9)
+        $more.Cursor = 'Hand'; $more.SetBounds($pad + 112, $y, 96, 30); $more.TabStop = $false
+        $more.add_Click({ Switch-CardExpanded $this.FindForm().Tag })
+        $f.Controls.Add($more)
+    }
+    $f.Height = $y + 30 + 14
+    Set-CardShape $f
+    $accent = New-Object Windows.Forms.Panel
+    $accent.BackColor = $script:P.Accent; $accent.SetBounds(0, 0, 5, $f.Height)
+    $f.Controls.AddRange(@($accent, $title, $close, $meta, $panel))
+    $f
+}
+
+function Get-CardStrip {
+    if ($script:CardStrip -and -not $script:CardStrip.IsDisposed) { return $script:CardStrip }
+    $f = New-Object JMW.CardForm
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.BackColor = $script:P.StripBack; $f.Width = $CardWidth; $f.Height = 30; $f.Text = "$AppName - notifications"
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $info = New-CardLabel '' $font ($script:P.StripText)
+    $info.TextAlign = 'MiddleLeft'; $info.SetBounds(14, 1, 230, 28); $info.Cursor = 'Hand'
+    $info.add_Click({ Show-RecentWindow })
+    $all = New-CardLabel 'Dismiss all' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $all.TextAlign = 'MiddleRight'; $all.SetBounds($CardWidth - 114, 1, 100, 28); $all.Cursor = 'Hand'
+    $all.add_Click({ Clear-Cards })
+    $f.Controls.AddRange(@($info, $all))
+    $script:CardStripInfo = $info
+    Set-CardShape $f
+    $script:CardStrip = $f
+    $f
+}
+
+function Add-Cards($events, [switch]$Quiet) {
+    foreach ($e in @($events | Where-Object { $_ })) {
+        $k = $e.Key
+        $card = $script:CardMap[$k]
+        if (-not $card) { $card = @{ Key = $k; Events = (New-Object System.Collections.ArrayList); Expanded = $false; Form = $null }; $script:CardMap[$k] = $card }
+        else { [void]$script:CardOrder.Remove($k) }
+        [void]$card.Events.Add($e)
+        [void]$script:CardOrder.Add($k)                     # newest card goes on top
+        if ($card.Form) { Remove-CardForm $card }           # rebuilt with the new update
+    }
+    if (-not $Quiet) { $script:CardsPendingSound = $true }
+    Save-Cards
+    Update-CardStack
+}
+
+function Remove-CardForm($card) {
+    if ($card.Form) { try { $card.Form.Hide() } catch { }; [void]$script:CardTrash.Add($card.Form); $card.Form = $null }
+}
+
+function Remove-Card([string]$k) {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    Remove-CardForm $card
+    $script:CardMap.Remove($k); [void]$script:CardOrder.Remove($k)
+    Save-Cards; Update-CardStack
+}
+
+function Clear-Cards {
+    foreach ($k in @($script:CardOrder)) { Remove-CardForm $script:CardMap[$k] }
+    $script:CardMap.Clear(); $script:CardOrder.Clear()
+    Save-Cards; Update-CardStack
+}
+
+function Switch-CardExpanded([string]$k) {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    $card.Expanded = -not $card.Expanded
+    Remove-CardForm $card
+    Update-CardStack
+}
+
+function Open-CardTicket([string]$k) {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    Open-Url (@($card.Events)[-1].Url)
+    Remove-Card $k          # opening the ticket counts as reading it
+}
+
+function Update-CardStack {
+    $keys = @($script:CardOrder)
+    if (Test-QuietTime) {
+        # Do not disturb, a presentation or a full-screen app: keep the cards and show them afterwards
+        foreach ($k in $keys) { $c = $script:CardMap[$k]; if ($c.Form) { $c.Form.Hide() } }
+        if ($script:CardStrip -and -not $script:CardStrip.IsDisposed) { $script:CardStrip.Hide() }
+        if (Test-BriefingOpen) { $script:BriefingForm.Hide() }
+        $script:CardsHeld = ($keys.Count -gt 0) -or (Test-BriefingOpen)
+        return
+    }
+    $script:CardsHeld = $false
+    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $gap = 8; $margin = 14
+    # the morning briefing sits in the corner itself; notification cards stack above it
+    $bottom = $wa.Bottom - $margin
+    if (Test-BriefingOpen) {
+        $bf = $script:BriefingForm
+        $bf.Location = New-Object Drawing.Point ($wa.Right - $bf.Width - $margin), ($bottom - $bf.Height)
+        if (-not $bf.Visible) { $bf.Show() }
+        $bf.TopMost = $true
+        $bottom = $bf.Top - $gap
+    }
+    foreach ($k in $keys) { $c = $script:CardMap[$k]; if (-not $c.Form -or $c.Form.IsDisposed) { $c.Form = New-CardForm $c } }
+    $stripH = if ($keys.Count -ge 2) { 30 + $gap } else { 0 }
+    $avail = $bottom - $wa.Top - $margin - $stripH
+    $max = [Math]::Max(1, [int]$script:S.MaxVisibleCards)
+    # newest first, as many as fit
+    $visible = New-Object System.Collections.ArrayList
+    $used = 0
+    for ($i = $keys.Count - 1; $i -ge 0; $i--) {
+        $c = $script:CardMap[$keys[$i]]
+        $h = $c.Form.Height + $gap
+        if ($visible.Count -ge $max -or ($visible.Count -gt 0 -and $used + $h -gt $avail)) { break }
+        $visible.Insert(0, $c); $used += $h
+    }
+    foreach ($k in $keys) { $c = $script:CardMap[$k]; if (-not $visible.Contains($c) -and $c.Form.Visible) { $c.Form.Hide() } }
+    $hidden = $keys.Count - $visible.Count
+
+    $x = $wa.Right - $CardWidth - $margin
+    $y = $bottom
+    if ($stripH) {
+        $strip = Get-CardStrip
+        $script:CardStripInfo.Text = if ($hidden -gt 0) { "+$hidden more (older) $Dot Recent updates" } else { "$($keys.Count) notifications" }
+        $y -= 30
+        $strip.Location = New-Object Drawing.Point $x, $y
+        if (-not $strip.Visible) { $strip.Show() }
+        $y -= $gap
+    }
+    elseif ($script:CardStrip -and -not $script:CardStrip.IsDisposed) { $script:CardStrip.Hide() }
+    # oldest at the bottom, newest on top
+    foreach ($c in $visible) {
+        $y -= $c.Form.Height
+        $c.Form.Location = New-Object Drawing.Point $x, $y
+        if (-not $c.Form.Visible) { $c.Form.Show() }
+        $c.Form.TopMost = $true
+        $y -= $gap
+    }
+    if ($script:CardsPendingSound -and $visible.Count) {
+        $script:CardsPendingSound = $false
+        if ($script:S.CardSound) {
+            try {
+                $wav = Join-Path $env:WINDIR 'Media\Windows Notify System Generic.wav'
+                if (Test-Path $wav) { (New-Object Media.SoundPlayer $wav).Play() } else { [Media.SystemSounds]::Asterisk.Play() }
+            }
+            catch { }
+        }
+    }
+}
+
+# runs every second in the tray app: tidies closed cards, picks up cards from -TestToast / -OnlyKey,
+# and hides or brings back cards as Do not disturb / full screen turns on and off
+function Invoke-CardTick {
+    try {
+        foreach ($f in @($script:CardTrash)) { try { $f.Dispose() } catch { } }
+        $script:CardTrash.Clear()
+        if (Test-Path $InboxDir) {
+            foreach ($file in @(Get-ChildItem $InboxDir -Filter *.json)) {
+                try {
+                    $ev = @(Get-Content -Raw -Encoding UTF8 $file.FullName | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ } | ForEach-Object { ConvertTo-CardEvent $_ })
+                    Remove-Item $file.FullName
+                    if ($ev.Count -and -not $script:Paused) { Add-Cards $ev }
+                }
+                catch { Write-Log "Could not read a card from the inbox: $($_.Exception.Message)"; Remove-Item $file.FullName -ErrorAction SilentlyContinue }
+            }
+        }
+        if ($script:CardOrder.Count -or (Test-BriefingOpen)) {
+            $quiet = Test-QuietTime
+            if ($quiet -ne $script:CardsHeld) { Update-CardStack }
+        }
+        Invoke-BriefingTick
+    }
+    catch { Write-Log "Card tick failed: $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------- morning briefing (added 2026-12-16)
+# Weekdays at 8:00 (or the first time the app runs after that on a weekday), one card lists every open
+# ticket assigned to you or reported by you: the left bar's color is the priority, the label on the
+# right is how soon it is due, and the last line is what was last done, by whom and when.
+$script:LastBriefing   = ''
+$script:BriefingRetry  = [datetime]::MinValue
+$BriefingWidth = 660
+
+function Test-BriefingOpen { [bool]($script:BriefingForm -and -not $script:BriefingForm.IsDisposed) }
+
+function Get-PriorityStyle([string]$p) {
+    switch ($p) {
+        'Highest' { return @{ Rank = 1; Color = [Drawing.Color]::FromArgb(176, 28, 28) } }
+        'High'    { return @{ Rank = 2; Color = [Drawing.Color]::FromArgb(232, 96, 40) } }
+        'Medium'  { return @{ Rank = 3; Color = [Drawing.Color]::FromArgb(226, 172, 24) } }
+        'Low'     { return @{ Rank = 4; Color = [Drawing.Color]::FromArgb(110, 140, 170) } }
+        'Lowest'  { return @{ Rank = 5; Color = [Drawing.Color]::FromArgb(170, 180, 190) } }
+    }
+    @{ Rank = 3; Color = [Drawing.Color]::FromArgb(190, 190, 190) }
+}
+
+function Get-DueStyle($due) {
+    $white = [Drawing.Color]::White; $dark = [Drawing.Color]::FromArgb(45, 45, 45)
+    if (-not $due) { return @{ Text = 'No due date'; Back = $script:P.NoneBack; Fore = $script:P.NoneFore; Days = 9999 } }
+    $days = ([datetime]$due - (Get-Date).Date).Days
+    if ($days -lt 0)  { return @{ Text = "Overdue $(-$days)d"; Back = [Drawing.Color]::FromArgb(196, 36, 36); Fore = $white; Days = $days } }
+    if ($days -eq 0)  { return @{ Text = 'Due today'; Back = [Drawing.Color]::FromArgb(236, 120, 0); Fore = $white; Days = $days } }
+    if ($days -eq 1)  { return @{ Text = 'Due tomorrow'; Back = [Drawing.Color]::FromArgb(236, 120, 0); Fore = $white; Days = $days } }
+    if ($days -le 6)  { return @{ Text = 'Due ' + ([datetime]$due).ToString('ddd MMM d'); Back = [Drawing.Color]::FromArgb(250, 214, 80); Fore = $dark; Days = $days } }
+    @{ Text = 'Due ' + ([datetime]$due).ToString('MMM d'); Back = $script:P.LaterBack; Fore = $script:P.LaterFore; Days = $days }
+}
+
+function Format-WhenShort([datetime]$t) {
+    $d = ((Get-Date).Date - $t.Date).Days
+    if ($d -eq 0) { return 'today ' + $t.ToString('h:mm tt') }
+    if ($d -eq 1) { return 'yesterday ' + $t.ToString('h:mm tt') }
+    if ($d -lt 7) { return $t.ToString('ddd h:mm tt') }
+    "$($t.ToString('MMM d')) ($d days ago)"
+}
+
+function Test-BotAuthor($a) {
+    if (-not $a) { return $true }
+    ([string]$a.accountType -eq 'app') -or ([string]$a.displayName -match '^Automation for Jira$') -or (@($script:S.IgnoreActors) -contains [string]$a.displayName)
+}
+
+# one changelog item in plain words, e.g. "Status: In Progress", "Due date set to Fri Dec 18", "Attached report.xlsx"
+function Format-BriefingChange($it) {
+    $field = [string]$it.field
+    $old = [string]$it.fromString; $new = [string]$it.toString
+    if ($field -in 'Rank', 'RemoteIssueLink', 'WorklogId', 'Comment') { return }
+    if ($new.Length -gt 50) { $new = $new.Substring(0, 47) + '...' }
+    switch ($field) {
+        'duedate'     { if ($it.to) { try { return 'Due date set to ' + ([datetime]::ParseExact(([string]$it.to).Substring(0, 10), 'yyyy-MM-dd', $null)).ToString('ddd MMM d') } catch { return 'Due date changed' } } else { return 'Due date removed' } }
+        'Attachment'  { if ($new) { return "Attached $new" } else { return "Removed attachment $old" } }
+        'status'      { return "Status: $new" }
+        'assignee'    { if ($new) { return "Assigned to $new" } else { return 'Unassigned' } }
+        'resolution'  { if ($new) { return "Resolved: $new" } else { return 'Reopened' } }
+        'summary'     { return 'Title changed' }
+        'description' { return 'Description edited' }
+        'environment' { return 'Environment edited' }
+        'Link'        { if ($new) { return $new } else { return "Link removed: $old" } }
+    }
+    $name = (Get-Culture).TextInfo.ToTitleCase($field)
+    if ($old -match ', ' -or $new -match ', ') { return "$name changed" }
+    if (-not $new) { return "$name cleared" }
+    "${name}: $new"
+}
+
+# the newest comment or field change on a ticket, by a person (you included)
+function Get-LastActivity([string]$Key, $h, [string]$base) {
+    $best = $null
+    $lastComment = $null
+    try {
+        $res = Invoke-RestMethod -Uri "$base/issue/$Key/comment?orderBy=-created&maxResults=10" -Headers $h -TimeoutSec 20
+        # people only: Automation for Jira and other bots are not "what was done", nor someone waiting on you
+        $c = @($res.comments | Where-Object { -not (Test-BotAuthor $_.author) })[0]
+        if ($c) {
+            $text = ((ConvertFrom-Adf $c.body) -replace '\s+', ' ').Trim()
+            $lastComment = [pscustomobject]@{ Who = [string]$c.author.displayName; When = (ConvertFrom-JiraTime $c.created); Text = $text; IsComment = $true }
+            $best = $lastComment
+        }
+    }
+    catch { Write-Log "Briefing: could not read comments for ${Key}: $($_.Exception.Message)" }
+    try {
+        $first = Invoke-RestMethod -Uri "$base/issue/$Key/changelog?maxResults=1" -Headers $h -TimeoutSec 20
+        $total = [int]$first.total
+        if ($total -gt 0) {
+            $res = Invoke-RestMethod -Uri "$base/issue/$Key/changelog?startAt=$([Math]::Max(0, $total - 10))&maxResults=10" -Headers $h -TimeoutSec 20
+            foreach ($hist in @($res.values | Sort-Object { ConvertFrom-JiraTime $_.created } -Descending)) {
+                if (Test-BotAuthor $hist.author) { continue }
+                $parts = @(foreach ($it in $hist.items) { Format-BriefingChange $it })
+                if (-not $parts.Count) { continue }
+                $when = ConvertFrom-JiraTime $hist.created
+                if (-not $best -or $when -gt $best.When) {
+                    $best = [pscustomobject]@{ Who = [string]$hist.author.displayName; When = $when; Text = ($parts -join '; '); IsComment = $false }
+                }
+                break
+            }
+        }
+    }
+    catch { Write-Log "Briefing: could not read changes for ${Key}: $($_.Exception.Message)" }
+    @{ Last = $best; LastComment = $lastComment }
+}
+
+function Get-BriefingData {
+    $h = Get-JiraHeaders
+    if (-not $h) { throw 'No Jira token is set up (run Set-JiraToken.ps1).' }
+    $base = "https://$($script:S.JiraSite)/rest/api/3"
+    if (-not $script:MyAccountId) { $script:MyAccountId = (Invoke-RestMethod -Uri "$base/myself" -Headers $h -TimeoutSec 20).accountId }
+    $issues = @(); $next = $null
+    do {
+        $body = @{ jql = $script:S.BriefingJql; fields = @('summary', 'status', 'priority', 'duedate', 'assignee', 'reporter'); maxResults = 100 }
+        if ($next) { $body.nextPageToken = $next }
+        $res = Invoke-RestMethod -Method Post -Uri "$base/search/jql" -Headers $h -ContentType 'application/json' -Body (ConvertTo-Json $body -Depth 4) -TimeoutSec 30
+        $issues += @($res.issues)
+        $next = $res.nextPageToken
+    } while ($next)
+
+    $rows = foreach ($i in $issues) {
+        $f = $i.fields
+        $roles = @()
+        if ($f.assignee.accountId -eq $script:MyAccountId) { $roles += 'Assigned to you' }
+        if ($f.reporter.accountId -eq $script:MyAccountId) { $roles += $(if ($roles.Count) { 'you reported it' } else { 'You reported it' }) }
+        $act = Get-LastActivity $i.key $h $base
+        $due = if ($f.duedate) { [datetime]::ParseExact([string]$f.duedate, 'yyyy-MM-dd', $null) } else { $null }
+        $pri = [string]$f.priority.name
+        $last = $act.Last
+        [pscustomobject]@{
+            Key = [string]$i.key; Summary = [string]$f.summary; Status = [string]$f.status.name
+            Priority = $pri; PriorityRank = (Get-PriorityStyle $pri).Rank; Due = $due
+            Role = ($roles -join ', ')
+            LastWho  = if ($last) { $(if ($last.Who -eq $script:S.MyName) { 'You' } else { $last.Who }) } else { '' }
+            LastWhen = if ($last) { $last.When } else { $null }
+            LastText = if ($last) { $last.Text } else { 'No comments or changes yet' }
+            # the newest comment is someone else's, so the next reply is probably yours
+            WaitingOnYou = [bool]($act.LastComment -and $act.LastComment.Who -ne $script:S.MyName)
+            WaitingFrom  = if ($act.LastComment) { $act.LastComment.Who } else { '' }
+            Url = "https://$($script:S.JiraSite)/browse/$($i.key)"
+        }
+    }
+    # overdue first, then soonest due, then highest priority; no due date last
+    @($rows | Sort-Object @{ e = { if ($_.Due) { $_.Due } else { [datetime]::MaxValue } } }, PriorityRank, Key)
+}
+
+function Get-BriefingSummary($rows) {
+    $today = (Get-Date).Date
+    $overdue = @($rows | Where-Object { $_.Due -and $_.Due -lt $today })
+    $soon    = @($rows | Where-Object { $_.Due -and $_.Due -ge $today -and ($_.Due - $today).Days -le 6 })
+    $waiting = @($rows | Where-Object { $_.WaitingOnYou })
+    $quiet   = @($rows | Where-Object { $_.LastWhen -and ($today - $_.LastWhen.Date).Days -ge 7 })
+    $lines = @("$($rows.Count) open $Dot $($overdue.Count) overdue $Dot $($soon.Count) due in the next 7 days $Dot $($waiting.Count) waiting on you")
+    if ($overdue.Count) { $lines += 'Overdue: ' + (($overdue | ForEach-Object { "$($_.Key) ($((Get-DueStyle $_.Due).Text -replace '^Overdue ', ''))" }) -join ', ') }
+    $upcoming = @($rows | Where-Object { $_.Due -and $_.Due -ge $today })
+    if ($upcoming.Count) {
+        $first = ($upcoming | Sort-Object Due | Select-Object -First 1).Due
+        $label = if ($first -eq $today) { 'today' } elseif ($first -eq $today.AddDays(1)) { 'tomorrow' } else { $first.ToString('ddd MMM d') }
+        $lines += "Due next, $label`: " + ((@($upcoming | Where-Object { $_.Due -eq $first }) | ForEach-Object Key) -join ', ')
+    }
+    if ($waiting.Count) { $lines += 'Waiting on you: ' + (($waiting | ForEach-Object { "$($_.Key) ($($_.WaitingFrom))" }) -join ', ') }
+    if ($quiet.Count) { $lines += 'No activity for a week or more: ' + (($quiet | ForEach-Object Key) -join ', ') }
+    $lines
+}
+
+# shortens text to fit one line, ending in an ellipsis
+function Get-FitText([string]$text, [Drawing.Font]$font, [int]$width) {
+    $text = ($text -replace '\s+', ' ').Trim()
+    $width -= 8   # the label draws with a little padding of its own
+    $flags = [Windows.Forms.TextFormatFlags]'NoPrefix, SingleLine, NoPadding'
+    $big = New-Object Drawing.Size 10000, 100
+    if ([Windows.Forms.TextRenderer]::MeasureText($text, $font, $big, $flags).Width -le $width) { return $text }
+    $lo = 0; $hi = $text.Length
+    while ($lo -lt $hi) {
+        $mid = [int][Math]::Ceiling(($lo + $hi) / 2)
+        $try = $text.Substring(0, $mid).TrimEnd() + $Ellipsis
+        if ([Windows.Forms.TextRenderer]::MeasureText($try, $font, $big, $flags).Width -le $width) { $lo = $mid } else { $hi = $mid - 1 }
+    }
+    $text.Substring(0, $lo).TrimEnd().TrimEnd('.', ',', ';', ':', '(', '-').TrimEnd() + $Ellipsis
+}
+
+function Add-BriefingClick($c, [string]$url) {
+    $c.Tag = $url; $c.Cursor = 'Hand'
+    $c.add_Click({ Open-Url $this.Tag })
+    $c.add_MouseWheel({ param($sender, $evt) Move-BriefingScroll $evt.Delta })
+}
+
+function Move-BriefingScroll([int]$delta) {
+    $p = $script:BriefingList
+    if ($p -and -not $p.IsDisposed -and $p.AutoScroll) { $p.AutoScrollPosition = New-Object Drawing.Point 0, ([Math]::Max(0, - $p.AutoScrollPosition.Y - $delta)) }
+}
+
+function New-BriefingForm($rows) {
+    $W = $BriefingWidth; $pad = 20
+    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $dark = $script:P.Text; $gray = $script:P.Muted
+    $f = New-Object JMW.CardForm
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.BackColor = $script:P.Back; $f.Width = $W; $f.Text = "$AppName - today's briefing"
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+
+    $hello = if ((Get-Date).Hour -lt 12) { 'Good morning' } elseif ((Get-Date).Hour -lt 17) { 'Good afternoon' } else { 'Good evening' }
+    $title = New-CardLabel "$hello $Dot your open tickets for $((Get-Date).ToString('dddd, MMMM d'))" (New-Object Drawing.Font('Segoe UI Semibold', 12)) $dark
+    $title.SetBounds($pad, 14, $W - $pad - 50, 26)
+    $close = New-CardLabel $CloseGlyph (New-Object Drawing.Font('Segoe UI', 10)) ($script:P.Faint)
+    $close.TextAlign = 'MiddleCenter'; $close.Cursor = 'Hand'; $close.SetBounds($W - 40, 10, 30, 28)
+    $close.add_MouseEnter({ $this.BackColor = $script:P.Hover })
+    $close.add_MouseLeave({ $this.BackColor = [Drawing.Color]::Transparent })
+    $close.add_Click({ $f = $this.FindForm(); $f.Hide(); [void]$script:CardTrash.Add($f); $script:BriefingForm = $null; Update-CardStack })
+    $f.Controls.AddRange(@($title, $close))
+
+    # summary
+    $y = 46
+    $sumLines = @(Get-BriefingSummary $rows)
+    $bold = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $norm = New-Object Drawing.Font('Segoe UI', 9.5)
+    for ($i = 0; $i -lt $sumLines.Count; $i++) {
+        $font = if ($i -eq 0) { $bold } else { $norm }
+        $h = Measure-TextHeight $sumLines[$i] $font ($W - 2 * $pad)
+        $l = New-CardLabel $sumLines[$i] $font $(if ($i -eq 0) { $dark } else { $script:P.Sum2 })
+        $l.SetBounds($pad, $y, $W - 2 * $pad, $h)
+        $f.Controls.Add($l); $y += $h + 2
+    }
+    $y += 10
+    $sep = New-Object Windows.Forms.Panel; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $f.Controls.Add($sep)
+    $y += 1
+
+    # one row per ticket
+    $list = New-Object Windows.Forms.Panel
+    $list.BackColor = $script:P.Back
+    $rowH = 76
+    $tip = New-Object Windows.Forms.ToolTip; $tip.ShowAlways = $true; $tip.AutoPopDelay = 30000; $tip.InitialDelay = 400
+    $script:BriefingTip = $tip
+    $ry = 0
+    $innerW = $W - 2   # leave the border visible
+    $scrollW = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    $maxList = [int]($wa.Height * 0.85) - $y - 50
+    $needScroll = ($rows.Count * $rowH) -gt $maxList
+    $rw = if ($needScroll) { $innerW - $scrollW } else { $innerW }
+    foreach ($r in $rows) {
+        $row = New-Object Windows.Forms.Panel; $row.SetBounds(0, $ry, $rw, $rowH); $row.BackColor = $script:P.Back
+        Add-BriefingClick $row $r.Url
+        $bar = New-Object Windows.Forms.Panel; $bar.BackColor = (Get-PriorityStyle $r.Priority).Color; $bar.SetBounds(0, 0, 6, $rowH - 1)
+        Add-BriefingClick $bar $r.Url
+        $tip.SetToolTip($bar, "Priority: $($r.Priority)")
+
+        $ds = Get-DueStyle $r.Due
+        $badgeFont = New-Object Drawing.Font('Segoe UI Semibold', 8.5)
+        $bw = [Windows.Forms.TextRenderer]::MeasureText($ds.Text, $badgeFont).Width + 16
+        $badge = New-CardLabel $ds.Text $badgeFont $ds.Fore
+        $badge.BackColor = $ds.Back; $badge.TextAlign = 'MiddleCenter'; $badge.SetBounds($rw - $bw - 16, 10, $bw, 20)
+        $badge.Region = New-Object Drawing.Region (Get-RoundPath $bw 20 4)
+        Add-BriefingClick $badge $r.Url
+        if ($r.Due) { $tip.SetToolTip($badge, 'Due ' + $r.Due.ToString('dddd, MMMM d')) }
+
+        $key = New-CardLabel $r.Key (New-Object Drawing.Font('Segoe UI Semibold', 10)) $dark
+        $kw = [Windows.Forms.TextRenderer]::MeasureText($r.Key, $key.Font).Width + 2
+        $key.SetBounds(18, 9, $kw, 22); Add-BriefingClick $key $r.Url
+        $sumW = $rw - $bw - 16 - (18 + $kw + 4) - 10; $sumFont = New-Object Drawing.Font('Segoe UI', 10); $sum = New-CardLabel (Get-FitText $r.Summary $sumFont $sumW) $sumFont $dark
+        $sum.SetBounds(18 + $kw + 4, 9, $sumW, 22); $sum.AutoSize = $true   # text is already cut to fit; one line, never wrapped; Add-BriefingClick $sum $r.Url
+        $tip.SetToolTip($sum, $r.Summary)
+
+        $metaText = "$($r.Status) $Dot $($r.Priority) priority $Dot $($r.Role)"
+        $metaFont = New-Object Drawing.Font('Segoe UI', 8.5); $meta = New-CardLabel (Get-FitText $metaText $metaFont ($rw - 200)) $metaFont $gray
+        $meta.SetBounds(18, 32, $rw - 200, 18); $meta.AutoSize = $true; Add-BriefingClick $meta $r.Url
+        $row.Controls.AddRange(@($bar, $badge, $key, $sum, $meta))
+        if ($r.WaitingOnYou) {
+            $wait = New-CardLabel "Waiting on you" (New-Object Drawing.Font('Segoe UI Semibold', 8.5)) $script:P.Link
+            $wait.TextAlign = 'MiddleRight'; $wait.SetBounds($rw - 196, 32, 180, 18); Add-BriefingClick $wait $r.Url
+            $tip.SetToolTip($wait, "The newest comment is from $($r.WaitingFrom)")
+            $row.Controls.Add($wait)
+        }
+        $lastText = if ($r.LastWhen) { "$($r.LastWho), $(Format-WhenShort $r.LastWhen): $($r.LastText)" } else { $r.LastText }
+        $lastFont = New-Object Drawing.Font('Segoe UI', 9); $last = New-CardLabel (Get-FitText $lastText $lastFont ($rw - 34)) $lastFont ($script:P.Last)
+        $last.SetBounds(18, 51, $rw - 34, 20); $last.AutoSize = $true; Add-BriefingClick $last $r.Url
+        $full = if ($lastText.Length -gt 600) { $lastText.Substring(0, 597) + '...' } else { $lastText }
+        $tip.SetToolTip($last, ($full -replace '(.{1,90})(\s|$)', "`$1`n").Trim())
+        $row.Controls.Add($last)
+        $line = New-Object Windows.Forms.Panel; $line.BackColor = $script:P.RowLine; $line.SetBounds(18, $rowH - 1, $rw - 18, 1)
+        $row.Controls.Add($line)
+        $list.Controls.Add($row)
+        $ry += $rowH
+    }
+    if (-not $rows.Count) {
+        $none = New-CardLabel 'No open tickets. Enjoy the day!' (New-Object Drawing.Font('Segoe UI', 10)) $gray
+        $none.SetBounds($pad, 14, $W - 2 * $pad, 24); $list.Controls.Add($none); $ry = 50
+    }
+    $listH = [Math]::Min($ry, $maxList)
+    $list.AutoScroll = $needScroll
+    $list.SetBounds(1, $y, $innerW, $listH)
+    $f.Controls.Add($list)
+    $script:BriefingList = $list
+    $y += $listH
+
+    # footer
+    $sep2 = New-Object Windows.Forms.Panel; $sep2.BackColor = $script:P.Sep; $sep2.SetBounds(0, $y, $W, 1); $f.Controls.Add($sep2)
+    $y += 1
+    $legend = New-CardLabel "Left bar = priority $Dot label = due date $Dot click a ticket to open it" (New-Object Drawing.Font('Segoe UI', 8.5)) $gray
+    $legend.TextAlign = 'MiddleLeft'; $legend.SetBounds($pad, $y + 6, 380, 26)
+    $jql = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($script:S.BriefingJql + ' ORDER BY duedate ASC, priority DESC')
+    $all = New-CardLabel 'Open list in Jira' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $all.TextAlign = 'MiddleRight'; $all.SetBounds($W - 150 - $pad, $y + 6, 150, 26); $all.Cursor = 'Hand'; $all.Tag = $jql
+    $all.add_Click({ Open-Url $this.Tag })
+    $ref = New-CardLabel 'Refresh' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $ref.TextAlign = 'MiddleRight'; $ref.SetBounds($W - 150 - $pad - 80, $y + 6, 70, 26); $ref.Cursor = 'Hand'
+    $ref.add_Click({ [void](Show-Briefing -Manual) })
+    $f.Controls.AddRange(@($legend, $all, $ref))
+    $f.Height = $y + 38
+    $bo = 0.97; try { $bo = [double]$script:S.BriefingOpacity } catch { }
+    Set-CardShape $f
+    $f.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $bo))   # the briefing is a list to read, so almost solid
+    $f.Location = New-Object Drawing.Point ($wa.Right - $W - 14), ($wa.Bottom - $f.Height - 14)   # bottom-right; Update-CardStack keeps it there
+    $f
+}
+
+# returns $true when the briefing was shown
+function Show-Briefing([switch]$Manual) {
+    if (-not (Test-JiraToken)) {
+        if ($Manual) { [Windows.Forms.MessageBox]::Show("The briefing needs the Jira API token.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null }
+        return $false
+    }
+    try {
+        $old = [Windows.Forms.Cursor]::Current; [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::WaitCursor
+        $rows = Get-BriefingData
+        $script:BriefingRows = $rows      # kept so a theme change can redraw it without asking Jira again
+        [Windows.Forms.Cursor]::Current = $old
+        $f = New-BriefingForm $rows
+        if ($script:BriefingForm -and -not $script:BriefingForm.IsDisposed) { $script:BriefingForm.Hide(); [void]$script:CardTrash.Add($script:BriefingForm) }
+        $script:BriefingForm = $f
+        Update-CardStack     # shows it in the bottom-right corner, with any notification cards above it
+        if ($script:S.CardSound -and -not $Manual) {
+            try { $wav = Join-Path $env:WINDIR 'Media\Windows Notify System Generic.wav'; if (Test-Path $wav) { (New-Object Media.SoundPlayer $wav).Play() } } catch { }
+        }
+        Write-Log "Briefing shown: $(@($rows).Count) open tickets"
+        return $true
+    }
+    catch {
+        Write-Log "Briefing failed: $($_.Exception.Message)"
+        if ($Manual) { [Windows.Forms.MessageBox]::Show("The briefing could not be loaded from Jira:`n$($_.Exception.Message)", $AppName) | Out-Null }
+        return $false
+    }
+}
+
+function Test-BriefingDue {
+    if (-not $script:S.Briefing) { return $false }
+    $now = Get-Date
+    if ($script:S.BriefingWeekdaysOnly -and @('Saturday', 'Sunday') -contains $now.DayOfWeek.ToString()) { return $false }
+    $at = [TimeSpan]::Zero
+    if (-not [TimeSpan]::TryParse([string]$script:S.BriefingTime, [ref]$at)) { $at = New-Object TimeSpan 8, 0, 0 }
+    if ($now.TimeOfDay -lt $at) { return $false }
+    if ($script:LastBriefing -eq $now.ToString('yyyy-MM-dd')) { return $false }
+    if ($now -lt $script:BriefingRetry) { return $false }
+    $true
+}
+
+function Invoke-BriefingTick {
+    $req = Join-Path $InboxDir 'briefing.request'
+    if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Show-Briefing -Manual) }
+    if ((Test-BriefingDue) -and -not (Test-QuietTime)) {
+        if (Show-Briefing) { $script:LastBriefing = (Get-Date).ToString('yyyy-MM-dd'); Save-State }
+        else { $script:BriefingRetry = (Get-Date).AddMinutes(5) }   # Jira or the network not ready yet
+    }
+}
+
+# ---------------------------------------------------------------- windows
+function Open-Url([string]$u) { if ($u) { Start-Process $u } }
+
+
+function New-ListForm([string]$Title, [string[]]$Columns) {
+    $f  = New-Object Windows.Forms.Form
+    $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'CenterScreen'; $f.Icon = $script:AppIcon
+    $f.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $lv = New-Object Windows.Forms.ListView
+    $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.Dock = 'Fill'; $lv.HideSelection = $false; $lv.MultiSelect = $false
+    foreach ($c in $Columns) { $n, $w = $c -split ':'; [void]$lv.Columns.Add($n, [int]$w) }
+    $f.Controls.Add($lv)
+    @{ Form = $f; List = $lv }
+}
+
+function Show-RecentWindow {
+    $ui = New-ListForm "$AppName - recent updates" @('Time:115', 'Ticket:95', 'From:120', 'What happened:250', 'Comment:380', 'Changes:200', 'Summary:240')
+    $ui.Form.Width = 1300
+    $lv = $ui.List
+    if (Test-Path $HistoryPath) {
+        $rows = @(Import-Csv -Encoding UTF8 $HistoryPath)
+        [array]::Reverse($rows)
+        foreach ($r in ($rows | Select-Object -First 300)) {
+            $it = New-Object Windows.Forms.ListViewItem ([string]$r.Time)
+            $oneLine = ([string]$r.Comment) -replace '\s*\r?\n\s*', ' / '
+            foreach ($v in @($r.Key, $r.From, $r.What, $oneLine, $r.Changes, $r.Summary)) { [void]$it.SubItems.Add([string]$v) }
+            # hover a row to read the whole comment
+            $tip = if ($r.Comment) { "$($r.Why)`n`n$($r.Comment)" } else { $r.Why }
+            $it.Tag = $r; $it.ToolTipText = $tip
+            [void]$lv.Items.Add($it)
+        }
+    }
+    $lv.ShowItemToolTips = $true
+    $lv.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-Url $sender.SelectedItems[0].Tag.Url } })
+    $script:RecentList = $lv
+    $menu = New-Object Windows.Forms.ContextMenuStrip
+    [void]$menu.Items.Add('Open ticket', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-Url $l.SelectedItems[0].Tag.Url } })
+    $lv.ContextMenuStrip = $menu
+    $ui.Form.Show(); $ui.Form.Activate()
+}
+
+function Update-TicketsList {
+    $lv = $script:TicketsList
+    if (-not $lv -or $lv.IsDisposed) { return }
+    $lv.Items.Clear()
+    foreach ($t in ($script:Tickets.Values | Sort-Object Key)) {
+        $it = New-Object Windows.Forms.ListViewItem $t.Key
+        $why = if ($t.Source -eq 'manual' -and $t.Roles.Count -eq 0) { 'Added by you' } else { Get-RoleText $t }
+        foreach ($v in @($why, $t.Status, $t.Summary)) { [void]$it.SubItems.Add([string]$v) }
+        $it.Tag = $t.Key
+        [void]$lv.Items.Add($it)
+    }
+    $lv.FindForm().Text = "$AppName - your tickets ($($script:Tickets.Count))"
+}
+
+function Show-TicketsWindow {
+    $ui = New-ListForm "$AppName - your tickets" @('Ticket:95', 'Why it is yours:190', 'Status:160', 'Summary:500')
+    $script:TicketsList = $ui.List
+    Update-TicketsList
+
+    $bar = New-Object Windows.Forms.FlowLayoutPanel
+    $bar.Dock = 'Bottom'; $bar.Height = 38; $bar.Padding = New-Object Windows.Forms.Padding 4
+    $add = New-Object Windows.Forms.Button; $add.Text = 'Add ticket...'; $add.AutoSize = $true
+    $rem = New-Object Windows.Forms.Button; $rem.Text = 'Remove'; $rem.AutoSize = $true
+    $syn = New-Object Windows.Forms.Button; $syn.Text = 'Sync from Jira'; $syn.AutoSize = $true; $syn.Enabled = (Test-JiraToken)
+    $add.add_Click({
+        $k = [Microsoft.VisualBasic.Interaction]::InputBox('Ticket key to watch (for example REP-2170):', $AppName, '')
+        $k = $k.Trim().ToUpper()
+        if ($k -match '^[A-Z][A-Z0-9]+-\d+$') {
+            if (-not $script:Tickets[$k]) { $script:Tickets[$k] = [pscustomobject]@{ Key = $k; Roles = @(); Summary = ''; Status = ''; Source = 'manual' } }
+            else { $script:Tickets[$k].Source = 'manual' }
+            Save-Tickets; Update-TicketsList
+        }
+        elseif ($k) { [Windows.Forms.MessageBox]::Show("'$k' does not look like a ticket key.", $AppName) | Out-Null }
+    })
+    $rem.add_Click({
+        $lv = $script:TicketsList
+        if (-not $lv.SelectedItems.Count) { return }
+        $k = $lv.SelectedItems[0].Tag
+        if ([Windows.Forms.MessageBox]::Show("Stop watching $k?", $AppName, 'YesNo') -eq 'Yes') { $script:Tickets.Remove($k); Save-Tickets; Update-TicketsList }
+    })
+    $syn.add_Click({ Update-TicketsFromJira; Update-TicketsList })
+    $ui.List.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-Url "https://$($script:S.JiraSite)/browse/$($sender.SelectedItems[0].Tag)" } })
+    $bar.Controls.AddRange(@($add, $rem, $syn))
+    $ui.Form.Controls.Add($bar)
+    $ui.Form.Show(); $ui.Form.Activate()
+}
+
+# ---------------------------------------------------------------- the check loop
+function Invoke-Check {
+    try {
+        $script:S = Get-Settings
+        if ((Get-ThemeName) -ne $script:ThemeApplied) { Update-Theme }   # Theme edited in Settings, or Windows switched modes
+        Initialize-MyName
+        $now = (Get-Date).ToUniversalTime()
+        # look back a few minutes past the last check, as Jira's search can lag a little; Shown stops repeats
+        $since = $script:LastScanUtc.AddMinutes(-3)
+        $events = Invoke-JiraScan $since
+        if ($script:ScanOk) { $script:LastScanUtc = $now }   # offline: the next good check covers the gap
+        Send-Notifications $events
+        Save-State
+        if ((Test-JiraToken) -and (((Get-Date) - $script:LastRefresh).TotalMinutes -ge $script:S.RefreshTicketsEveryMinutes)) {
+            $script:LastRefresh = Get-Date      # set first so a failing sync does not retry every check
+            Update-TicketsFromJira -Quiet
+        }
+    }
+    catch {
+        Write-Log "Check failed: $($_.Exception.Message)"
+        $script:Status = Get-ScanProblem $_
+    }
+    if ($script:Tray) {
+        $p = if ($script:Paused) { 'Paused' } else { $script:Status }
+        $tip = "$AppName`n$p $Dot $($script:Tickets.Count) tickets`nLast check {0:HH:mm:ss}" -f (Get-Date)
+        $script:Tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+    }
+    if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
+    [GC]::Collect()
+}
+
+# ================================================================ main
+Copy-FromMailWatcher
+$script:S       = Get-Settings
+$script:Tickets = Get-Tickets
+$script:DryRun  = [bool]$Once
+$script:Status  = 'Starting'
+$script:Paused  = $false
+$script:LastRefresh = [datetime]::MinValue
+$script:IsMainApp = $false
+Set-Palette
+Initialize-MyName
+$script:AppIcon = New-AppIcon
+try { Register-ToastApp } catch { Write-Log "Could not register notification name: $($_.Exception.Message)" }
+
+if ($TestToast) {
+    $sample = [pscustomobject]@{
+        # 2026-12-17: sample now uses made-up names and ticket (was a real ticket and coworker), so the code can be shared
+        Time = Get-Date; Key = 'DEMO-101'; Actor = 'Sam Sample'; What = 'Sam Sample added a new comment.'
+        Changes = @("Status: In Progress $Arrow Waiting for Team Support")
+        Comments = @([pscustomobject]@{ Author = 'Sam Sample'; Internal = $false; Text = "Hi, this is a test of the notification card, not a real comment.`nThe start of the comment shows here, followed by any field changes.`n`nLonger notes are cut off after a few lines. Click Show more to read the whole note in the card, and Show less to fold it back up.`n`nThe card stays on screen until you close it with the X, click Open ticket, or use Dismiss all.`n`nThanks,`nSam" })
+        Summary = 'Sample ticket for the notification card'
+        Reason = 'Assigned to you (test notification)'; Subject = ''; EntryId = ''; Url = "https://$($S.JiraSite)/browse/DEMO-101"
+    }
+    $script:DryRun = $true
+    Send-Notifications @($sample)
+    Start-Sleep -Seconds 2
+    return
+}
+
+if ($Briefing) {
+    if ($Once) {
+        $rows = @(Get-BriefingData)
+        Get-BriefingSummary $rows
+        $rows | Format-Table -AutoSize -Wrap Key, Priority, @{ n = 'Due'; e = { (Get-DueStyle $_.Due).Text } }, Status, Role, WaitingOnYou, LastWho, @{ n = 'When'; e = { if ($_.LastWhen) { Format-WhenShort $_.LastWhen } } }, @{ n = 'Last'; e = { if ($_.LastText.Length -gt 90) { $_.LastText.Substring(0, 87) + '...' } else { $_.LastText } } } | Out-String -Width 300
+        return
+    }
+    if (Test-AppRunning) {
+        New-Item -ItemType Directory -Force $InboxDir | Out-Null
+        Set-Content -Path (Join-Path $InboxDir 'briefing.request') -Value '' -Encoding ASCII
+        'Asked the running app to show the briefing.'
+    }
+    else { 'The tray app is not running. Start it first (Start Jira Ticket Watch.cmd).' }
+    return
+}
+
+if ($Once) {
+    $script:Shown = @{}
+    $since = (Get-Date).ToUniversalTime().AddHours(-$LookbackHours)
+    $events = @(Invoke-JiraScan $since)
+    if ($OnlyKey) { $events = @($events | Where-Object { $_.Key -eq $OnlyKey }) }
+    "Status: $script:Status. Checked Jira since $($since.ToLocalTime()). Would notify $($events.Count):"
+    "Jira token set up: $(Test-JiraToken)"
+    $events | Format-Table -AutoSize -Wrap @{n = 'Time'; e = { $_.Time.ToString('MM-dd HH:mm') } }, Key, Actor, What, @{n = 'Comment'; e = { Get-CommentText $_ 200 } }, @{n = 'Changes'; e = { $_.Changes -join '; ' } }, Reason | Out-String -Width 300
+    # only a single ticket is re-sent (since 2026-12-16), so a test scan cannot flood the screen
+    if ($OnlyKey -and -not $NoToast) { Send-Notifications $events; Start-Sleep -Seconds 2 }
+    return
+}
+
+# one copy at a time
+$created = $false
+$mutex = New-Object Threading.Mutex($true, "Local\$AppId", [ref]$created)
+if (-not $created) { [Windows.Forms.MessageBox]::Show("$AppName is already running (look for its icon in the system tray).", $AppName) | Out-Null; return }
+$script:IsMainApp = $true
+
+Get-State
+$nowUtc = (Get-Date).ToUniversalTime()
+if (-not $script:LastScanUtc) { $script:LastScanUtc = $nowUtc }                       # first run: start from now
+elseif (($nowUtc - $script:LastScanUtc).TotalHours -gt $S.CatchUpHours) { $script:LastScanUtc = $nowUtc.AddHours(-$S.CatchUpHours) }
+if (-not (Test-Path $TicketsPath)) { Save-Tickets }
+
+$script:Tray = New-Object Windows.Forms.NotifyIcon
+$script:Tray.Icon = $script:AppIcon
+$script:Tray.Text = $AppName
+$script:Tray.Visible = $true
+$script:Tray.add_BalloonTipClicked({ Open-Url $script:BalloonUrl })
+$script:Tray.add_MouseDoubleClick({ Show-RecentWindow })
+
+$menu = New-Object Windows.Forms.ContextMenuStrip
+$miRecent = $menu.Items.Add('Recent updates...', $null, { Show-RecentWindow }); $miRecent.Font = New-Object Drawing.Font($miRecent.Font, [Drawing.FontStyle]::Bold)
+[void]$menu.Items.Add("Today's briefing...", $null, { [void](Show-Briefing -Manual) })
+[void]$menu.Items.Add('Your tickets...', $null, { Show-TicketsWindow })
+[void]$menu.Items.Add('Check now', $null, { Invoke-Check })
+[void]$menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards })
+[void]$menu.Items.Add('-')
+$miPause = $menu.Items.Add('Pause notifications', $null, {
+        $script:Paused = -not $script:Paused
+        $this.Checked = $script:Paused
+        Invoke-Check
+    })
+$miTheme = New-Object Windows.Forms.ToolStripMenuItem 'Theme'
+foreach ($opt in @(@('Light', 'light'), @('Dark', 'dark'), @('Match Windows', 'system'))) {
+    $it = $miTheme.DropDownItems.Add($opt[0], $null, { Set-ThemeSetting $this.Tag })
+    $it.Tag = $opt[1]
+}
+$miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checked = ($it.Tag -eq ([string]$script:S.Theme).ToLower()) } })
+[void]$menu.Items.Add($miTheme)
+[void]$menu.Items.Add('Settings...', $null, { Start-Process notepad.exe -ArgumentList "`"$SettingsPath`"" })
+[void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
+[void]$menu.Items.Add('-')
+[void]$menu.Items.Add('Exit', $null, {
+        $script:Timer.Stop(); if ($script:CardTimer) { $script:CardTimer.Stop() }
+        $script:Tray.Visible = $false; $script:Tray.Dispose()
+        [Windows.Forms.Application]::Exit()
+    })
+$script:Tray.ContextMenuStrip = $menu
+
+$script:Timer = New-Object Windows.Forms.Timer
+$script:Timer.Interval = [Math]::Max(5, [int]$S.CheckEverySeconds) * 1000
+$script:Timer.add_Tick({ Invoke-Check })
+
+if ($script:CardsAvailable) {
+    $script:CardTimer = New-Object Windows.Forms.Timer
+    $script:CardTimer.Interval = 1000
+    $script:CardTimer.add_Tick({ Invoke-CardTick })
+    Restore-Cards          # cards you had not closed before the app stopped
+}
+else { Write-Log 'Notification cards are unavailable; using Windows notifications' }
+
+Write-Log "Started; watching $($script:Tickets.Count) tickets"
+Invoke-Check
+$script:Timer.Start()
+if ($script:CardTimer) { $script:CardTimer.Start() }
+[Windows.Forms.Application]::Run()
+
+$mutex.ReleaseMutex()
+Write-Log 'Stopped'

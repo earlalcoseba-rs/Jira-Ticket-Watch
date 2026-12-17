@@ -1,0 +1,6 @@
+# personal files: never commit
+settings.json
+seed-tickets.json
+*.bin
+# built zip for the team (rebuild with Build-TeamPackage.ps1)
+Team package/
