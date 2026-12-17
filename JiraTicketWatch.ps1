@@ -128,7 +128,7 @@ function Copy-FromMailWatcher {
 
 # ---------------------------------------------------------------- settings
 $Defaults = [ordered]@{
-    # JiraSite                    = 'yourcompany.atlassian.net'   # before 2026-12-17: one company's site was built in
+    # before 2026-12-17 one company's Jira site was built in here; it now comes from settings.json
     JiraSite                      = ''   # your company's Jira, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 asks for it)
     MyName                        = ''   # your name as Jira shows it (filled in from Jira)
     MyAccountId                   = ''   # your Jira account id (filled in from Jira), so your own updates are left out

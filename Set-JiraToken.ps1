@@ -61,7 +61,7 @@ if (-not $plain) { 'Nothing saved.'; return }
 $token = ConvertTo-SecureString $plain -AsPlainText -Force
 $auth  = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${email}:$plain"))
 $plain = $null
-# $site  = 'yourcompany.atlassian.net'   # before 2026-12-17: one company's site was built in; now asked for above
+# before 2026-12-17 one company's Jira site was built in here; now asked for above
 # if (Test-Path $settings) { $s = Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json; if ($s.JiraSite) { $site = $s.JiraSite } }
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12

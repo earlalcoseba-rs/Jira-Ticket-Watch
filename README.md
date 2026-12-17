@@ -52,7 +52,7 @@ The card shows:
 The rules live in `JiraEvents.ps1` and are tested by `tests\JiraEvents.Tests.ps1`. To run the tests: `powershell -ExecutionPolicy Bypass -Command "Invoke-Pester .\tests"`.
 
 ## The Jira token (required)
-Run `Set-JiraToken.ps1` once. It asks for the Jira site (`JiraSite`), your email and the token. Since 2026-12-17 nothing company-specific is built in (`JiraSite` and `AlwaysIncludeProjects` default to empty; yours keep yourcompany.atlassian.net and HELPDESK in settings.json). The token is stored encrypted for your Windows login in `%LOCALAPPDATA%\JiraTicketWatch`, not in OneDrive. On first start, Jira Ticket Watch copies the settings, token, ticket list and history from Jira Mail Watcher (`%LOCALAPPDATA%\JiraMailWatcher`) if that folder exists. Without a token, the tray says "No Jira token" and nothing is checked.
+Run `Set-JiraToken.ps1` once. It asks for the Jira site (`JiraSite`), your email and the token. Since 2026-12-17 nothing company-specific is built in (`JiraSite` and `AlwaysIncludeProjects` default to empty; your own site and projects stay in settings.json). The token is stored encrypted for your Windows login in `%LOCALAPPDATA%\JiraTicketWatch`, not in OneDrive. On first start, Jira Ticket Watch copies the settings, token, ticket list and history from Jira Mail Watcher (`%LOCALAPPDATA%\JiraMailWatcher`) if that folder exists. Without a token, the tray says "No Jira token" and nothing is checked.
 
 ## Limits
 - @mentions on tickets you don't watch (and that aren't yours or in `AlwaysIncludeProjects`) don't alert. Jira has no reliable search for mentions.
