@@ -4,3 +4,7 @@ seed-tickets.json
 *.bin
 # built zip for the team (rebuild with Build-TeamPackage.ps1)
 Team package/
+
+# design notes and build plan (name people and real tickets): kept local, not shared
+docs/
+.superpowers/
