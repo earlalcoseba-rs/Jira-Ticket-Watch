@@ -11,8 +11,10 @@ It gets everything straight from Jira, so **Outlook doesn't need to be open** (o
 ## Set it up
 1. Unzip the folder anywhere, for example in Downloads.
 2. Double-click **Setup.cmd**.
-3. A browser tab opens on Atlassian's API token page. Click **Create API token**, name it `Jira Ticket Watch`, and copy it.
-4. Back in the setup window, type your Jira sign-in email and paste the token. The token doesn't show on screen as you paste it.
+3. A browser tab opens on Atlassian's API token page. First check that it's signed in with your **work** Atlassian account (top right). Then click **Create API token**, not "Create API token with scopes". Name it `Jira Ticket Watch` and copy it.
+4. Back in the setup window, type your **work** Jira sign-in email and paste the token: right-click once, then press Enter. The token doesn't show on screen as you paste it.
+
+If it says **401 (Unauthorized)**, the setup window lists what to check. It's almost always a token made while signed in to a personal Atlassian account, a personal email, or a scoped token.
 
 That's it. The app starts right away and every time you sign in to Windows. Look for the envelope icon in the system tray; it may be under the **^** arrow. After setup you can delete the unzipped folder.
 

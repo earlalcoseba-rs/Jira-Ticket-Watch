@@ -13,7 +13,8 @@
   2026-12-16 (team version): also saves your Jira name, and writes your settings to
   %LOCALAPPDATA%\JiraTicketWatch\settings.json unless a settings.json sits next to this script.
 #>
-param([switch]$Remove)
+# param([switch]$Remove)   # before 2026-12-17
+param([switch]$Remove, [switch]$NoBrowser)   # -NoBrowser: don't open the token page again (2026-12-17)
 
 $stateDir  = Join-Path $env:LOCALAPPDATA 'JiraTicketWatch'
 $tokenPath = Join-Path $stateDir 'jira-token.bin'
@@ -23,11 +24,17 @@ New-Item -ItemType Directory -Force $stateDir | Out-Null
 
 if ($Remove) { Remove-Item $tokenPath -ErrorAction SilentlyContinue; 'Token removed.'; return }
 
-Write-Host 'Opening the Atlassian page where you create an API token...'
-Start-Process 'https://id.atlassian.com/manage-profile/security/api-tokens'
-Write-Host 'Click "Create API token", name it "Jira Ticket Watch", copy it, then paste it below.'
+if (-not $NoBrowser) {
+    Write-Host 'Opening the Atlassian page where you create an API token...'
+    Start-Process 'https://id.atlassian.com/manage-profile/security/api-tokens'
+}
+# Write-Host 'Click "Create API token", name it "Jira Ticket Watch", copy it, then paste it below.'   # before 2026-12-17
+Write-Host 'Check that page is signed in with your WORK Atlassian account (top right).'
+Write-Host 'Click "Create API token" (not "with scopes"), name it "Jira Ticket Watch", copy it, then paste it below.'
+Write-Host 'To paste into the hidden prompt, right-click in this window (or Ctrl+V), once, then press Enter.'
 
-$email = Read-Host 'Your Atlassian sign-in email'
+# $email = Read-Host 'Your Atlassian sign-in email'   # before 2026-12-17: a stray space broke sign-in
+$email = (Read-Host 'Your work Atlassian sign-in email').Trim()
 $token = Read-Host 'Paste the API token (hidden)' -AsSecureString
 if (-not $email -or $token.Length -eq 0) { 'Nothing saved.'; return }
 
@@ -35,6 +42,10 @@ if (-not $email -or $token.Length -eq 0) { 'Nothing saved.'; return }
 $bstr  = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($token)
 $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
 [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+# 2026-12-17: drop spaces or line breaks picked up when copying the token; save the cleaned token
+$plain = $plain.Trim()
+if (-not $plain) { 'Nothing saved.'; return }
+$token = ConvertTo-SecureString $plain -AsPlainText -Force
 $auth  = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${email}:$plain"))
 $plain = $null
 $site  = 'yourcompany.atlassian.net'
@@ -43,7 +54,30 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $me = Invoke-RestMethod -Uri "https://$site/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth"; Accept = 'application/json' }
 }
-catch { Write-Host "That did not work: $($_.Exception.Message)" -ForegroundColor Red; 'Nothing saved.'; return }
+# catch { Write-Host "That did not work: $($_.Exception.Message)" -ForegroundColor Red; 'Nothing saved.'; return }   # before 2026-12-17
+catch {
+    # 2026-12-17: say what usually causes each failure, so people can fix it themselves
+    $code = $null; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    Write-Host "That did not work: $($_.Exception.Message)" -ForegroundColor Red
+    if ($code -eq 401) {
+        Write-Host "Jira did not accept this email and token together ($email). Check:" -ForegroundColor Yellow
+        Write-Host '  1. The token page was signed in with your WORK Atlassian account when you created the token.'
+        Write-Host '     (A browser signed in to a personal Atlassian account makes a token for that account.)'
+        Write-Host "  2. The email is the one you use to sign in to $site, not a personal email."
+        Write-Host '  3. You clicked "Create API token", not "Create API token with scopes" (scoped tokens do not work here).'
+        Write-Host '  4. The whole token was pasted: copy it again and paste once with right-click.'
+        Write-Host '  If all four are right, your company may block tokens from outside its network: ask your Atlassian admin.'
+    }
+    elseif ($code -eq 403) {
+        Write-Host "Jira knows you but refused access to $site. Your company may allow tokens only from its network or" -ForegroundColor Yellow
+        Write-Host 'devices, or your account has no Jira access there: ask your Atlassian admin.' -ForegroundColor Yellow
+    }
+    elseif (-not $code) {
+        Write-Host "Could not reach $site. Check the internet connection (and VPN, if you use one), then try again." -ForegroundColor Yellow
+    }
+    Write-Host 'Try again:  powershell -ExecutionPolicy Bypass -File "' -NoNewline; Write-Host "$PSCommandPath`" -NoBrowser"
+    'Nothing saved.'; return
+}
 
 $token | ConvertFrom-SecureString | Set-Content $tokenPath
 # your email and Jira name go into your settings (the app adds the other settings on its first run)
