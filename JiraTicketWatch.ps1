@@ -757,7 +757,7 @@ function Get-DarkerColor([Drawing.Color]$c, [int]$by = 18) {
     [Drawing.Color]::FromArgb([Math]::Max(0, $c.R - $by), [Math]::Max(0, $c.G - $by), [Math]::Max(0, $c.B - $by))
 }
 
-# a fully rounded (pill) button, drawn smooth; Back/Fore are its colors, the corners show the card
+# a rounded button (4 px corners like the cards, at Earl's request), drawn smooth; Back/Fore are its colors, the corners show the card
 function New-PillButton([string]$Text, [Drawing.Color]$Back, [Drawing.Color]$Fore, [Drawing.Font]$Font, [int]$x, [int]$y, [int]$w, [int]$h) {
     $b = New-Object Windows.Forms.Label
     $b.UseMnemonic = $false; $b.AutoSize = $false; $b.Text = $Text; $b.Font = $Font; $b.Cursor = 'Hand'
@@ -766,7 +766,7 @@ function New-PillButton([string]$Text, [Drawing.Color]$Back, [Drawing.Color]$For
     $b.add_Paint({ param($sender, $evt)
             $g = $evt.Graphics; $g.Clear($sender.BackColor); $g.SmoothingMode = 'AntiAlias'
             $c = if ($sender.Tag.Hover) { Get-DarkerColor $sender.Tag.Back } else { $sender.Tag.Back }
-            $g.FillPath((New-Object Drawing.SolidBrush $c), (Get-RoundPath ($sender.Width - 1) ($sender.Height - 1) ([int](($sender.Height - 1) / 2))))
+            $g.FillPath((New-Object Drawing.SolidBrush $c), (Get-RoundPath ($sender.Width - 1) ($sender.Height - 1) $CardRadius))
             [Windows.Forms.TextRenderer]::DrawText($g, $sender.Text, $sender.Font, $sender.ClientRectangle, $sender.Tag.Fore, [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix, SingleLine') })
     $b.add_MouseEnter({ $this.Tag.Hover = $true; $this.Invalidate() })
     $b.add_MouseLeave({ $this.Tag.Hover = $false; $this.Invalidate() })
