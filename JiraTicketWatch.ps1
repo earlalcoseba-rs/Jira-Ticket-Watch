@@ -439,13 +439,15 @@ function New-AppIcon {
     $bmp = New-Object Drawing.Bitmap 64, 64
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAliasGridFit'
-    $g.FillEllipse((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, 20, 110, 120))), 2, 2, 60, 60)
+    # macOS-style app icon: a blue rounded square with a white envelope
+    $g.FillPath((New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, $MacBlue.R, $MacBlue.G, $MacBlue.B))), (Get-RoundPath 62 62 14))
     # envelope
     $pen = New-Object Drawing.Pen ([Drawing.Color]::White), 4
     $g.DrawRectangle($pen, 14, 20, 36, 25)
     $g.DrawLines($pen, [Drawing.Point[]]@((New-Object Drawing.Point 14, 20), (New-Object Drawing.Point 32, 35), (New-Object Drawing.Point 50, 20)))
     $g.Dispose()
     try { $bmp.Save($IconPngPath, [Drawing.Imaging.ImageFormat]::Png) } catch { }
+    $script:AppIconBitmap = $bmp   # also drawn as the icon tile on each card
     [Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
 
@@ -536,7 +538,17 @@ $script:CardTrash = New-Object System.Collections.ArrayList   # closed cards, di
 $script:CardsHeld = $false
 $script:CardsPendingSound = $false
 $CardWidth   = 400
-$Teal        = [Drawing.Color]::FromArgb(20, 110, 120)
+$MacBlue     = [Drawing.Color]::FromArgb(0, 122, 255)   # app icon tile (same in light and dark)
+
+# fonts: macOS uses SF Pro, which Windows does not have; Segoe UI Variable (Windows 11) is the closest
+function Get-UiFont([string]$Weight = 'Text', [single]$Size = 9.5) {
+    if ($null -eq $script:HasVariableFont) {
+        $script:HasVariableFont = [bool]@((New-Object Drawing.Text.InstalledFontCollection).Families | Where-Object { $_.Name -eq 'Segoe UI Variable Text' }).Count
+    }
+    $name = if ($script:HasVariableFont) { if ($Weight -eq 'Semibold') { 'Segoe UI Variable Text Semibold' } else { 'Segoe UI Variable Text' } }
+            else { if ($Weight -eq 'Semibold') { 'Segoe UI Semibold' } else { 'Segoe UI' } }
+    New-Object Drawing.Font($name, $Size)
+}
 $script:CardBorderPen = New-Object Drawing.Pen ([Drawing.Color]::FromArgb(200, 200, 200))   # set from the theme by Set-Palette
 
 # ---------------------------------------------------------------- light / dark theme (added 2026-12-16)
@@ -553,24 +565,27 @@ function Get-ThemeName {
 function Set-Palette {
     $c = { param($r, $g, $b) [Drawing.Color]::FromArgb($r, $g, $b) }
     $name = Get-ThemeName
+    # macOS look (2026-12-17): system grays, #1D1D1F / #F5F5F7 text, macOS blue accent
     if ($name -eq 'dark') {
         $script:P = @{
-            Back = & $c 32 33 36; Border = & $c 74 76 80; Title = & $c 242 242 242; Text = & $c 236 236 236; Body = & $c 218 218 218
-            Muted = & $c 160 162 166; Faint = & $c 175 175 175; Hover = & $c 62 64 68; StripBack = & $c 42 43 47; StripText = & $c 200 200 200
-            Sep = & $c 62 64 68; RowLine = & $c 52 54 58; Last = & $c 204 204 204; Sum2 = & $c 206 206 206
-            Accent = & $c 28 128 140; Link = & $c 96 202 212
-            ButtonBack = & $c 46 47 51; ButtonBorder = & $c 92 94 98; ButtonText = & $c 228 228 228
-            NoneBack = & $c 52 54 58; NoneFore = & $c 160 162 166; LaterBack = & $c 54 68 72; LaterFore = & $c 214 226 228
+            Back = & $c 44 44 46; Border = & $c 72 72 74; Title = & $c 245 245 247; Text = & $c 245 245 247; Body = & $c 229 229 234
+            Muted = & $c 152 152 157; Faint = & $c 152 152 157; Hover = & $c 58 58 60; StripBack = & $c 38 38 40; StripText = & $c 200 200 205
+            Sep = & $c 58 58 60; RowLine = & $c 52 52 54; Last = & $c 210 210 215; Sum2 = & $c 210 210 215
+            Accent = & $c 10 132 255; Link = & $c 64 156 255
+            ButtonBack = & $c 58 58 60; ButtonBorder = & $c 72 72 74; ButtonText = & $c 245 245 247
+            Pill = & $c 72 72 74; CloseBack = & $c 72 72 74; CloseFore = & $c 229 229 234
+            NoneBack = & $c 58 58 60; NoneFore = & $c 152 152 157; LaterBack = & $c 40 60 84; LaterFore = & $c 200 222 255
         }
     }
     else {
         $script:P = @{
-            Back = [Drawing.Color]::White; Border = & $c 200 200 200; Title = & $c 25 25 25; Text = & $c 30 30 30; Body = & $c 40 40 40
-            Muted = & $c 100 100 100; Faint = & $c 110 110 110; Hover = & $c 232 232 232; StripBack = & $c 246 246 246; StripText = & $c 70 70 70
-            Sep = & $c 225 225 225; RowLine = & $c 236 236 236; Last = & $c 55 55 55; Sum2 = & $c 60 60 60
-            Accent = $Teal; Link = $Teal
-            ButtonBack = [Drawing.Color]::White; ButtonBorder = & $c 190 190 190; ButtonText = & $c 40 40 40
-            NoneBack = & $c 242 242 242; NoneFore = & $c 120 120 120; LaterBack = & $c 228 236 238; LaterFore = & $c 45 45 45
+            Back = & $c 245 245 247; Border = & $c 214 214 219; Title = & $c 29 29 31; Text = & $c 29 29 31; Body = & $c 44 44 46
+            Muted = & $c 134 134 139; Faint = & $c 134 134 139; Hover = & $c 229 229 234; StripBack = & $c 236 236 240; StripText = & $c 72 72 74
+            Sep = & $c 222 222 227; RowLine = & $c 229 229 234; Last = & $c 58 58 60; Sum2 = & $c 58 58 60
+            Accent = & $c 0 122 255; Link = & $c 0 122 255
+            ButtonBack = & $c 229 229 234; ButtonBorder = & $c 214 214 219; ButtonText = & $c 29 29 31
+            Pill = & $c 229 229 234; CloseBack = & $c 255 255 255; CloseFore = & $c 72 72 74
+            NoneBack = & $c 232 232 237; NoneFore = & $c 110 110 115; LaterBack = & $c 222 236 255; LaterFore = & $c 29 29 31
         }
     }
     $script:CardBorderPen = New-Object Drawing.Pen ($script:P.Border)
@@ -604,7 +619,6 @@ function Set-ThemeSetting([string]$name) {
     Update-Theme
 }
 $Ellipsis    = [string][char]0x2026
-$CloseGlyph  = [string][char]0x2715
 
 function Test-AppRunning {
     $m = $null
@@ -706,11 +720,12 @@ function Measure-TextHeight([string]$t, [Drawing.Font]$font, [int]$width) {
     [Windows.Forms.TextRenderer]::MeasureText($t, $font, (New-Object Drawing.Size $width, 0), $flags).Height
 }
 
-# rounded corners and slight see-through (added 2026-12-16 at Earl's request); the window is cut to
-# a rounded shape itself because Windows does not round borderless windows in every session
-$CardRadius = 4
+# macOS look (2026-12-17): large rounded corners and a hairline border. The window is cut to a rounded
+# shape itself because Windows does not round borderless windows in every session, and cannot draw a
+# soft shadow around a custom shape, so there is no shadow.
+$CardRadius = 14
 function Get-RoundPath([int]$w, [int]$h, [int]$r) {
-    $d = 2 * $r
+    $d = [Math]::Max(2, 2 * $r)
     $path = New-Object Drawing.Drawing2D.GraphicsPath
     $path.AddArc(0, 0, $d, $d, 180, 90)
     $path.AddArc($w - $d, 0, $d, $d, 270, 90)
@@ -738,8 +753,57 @@ function New-CardLabel([string]$text, [Drawing.Font]$font, [Drawing.Color]$color
     $l
 }
 
+function Get-DarkerColor([Drawing.Color]$c, [int]$by = 18) {
+    [Drawing.Color]::FromArgb([Math]::Max(0, $c.R - $by), [Math]::Max(0, $c.G - $by), [Math]::Max(0, $c.B - $by))
+}
+
+# a fully rounded (pill) button, drawn smooth; Back/Fore are its colors, the corners show the card
+function New-PillButton([string]$Text, [Drawing.Color]$Back, [Drawing.Color]$Fore, [Drawing.Font]$Font, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $b = New-Object Windows.Forms.Label
+    $b.UseMnemonic = $false; $b.AutoSize = $false; $b.Text = $Text; $b.Font = $Font; $b.Cursor = 'Hand'
+    $b.BackColor = $script:P.Back; $b.SetBounds($x, $y, $w, $h)
+    $b.Tag = @{ Back = $Back; Fore = $Fore; Hover = $false }
+    $b.add_Paint({ param($sender, $evt)
+            $g = $evt.Graphics; $g.Clear($sender.BackColor); $g.SmoothingMode = 'AntiAlias'
+            $c = if ($sender.Tag.Hover) { Get-DarkerColor $sender.Tag.Back } else { $sender.Tag.Back }
+            $g.FillPath((New-Object Drawing.SolidBrush $c), (Get-RoundPath ($sender.Width - 1) ($sender.Height - 1) ([int](($sender.Height - 1) / 2))))
+            [Windows.Forms.TextRenderer]::DrawText($g, $sender.Text, $sender.Font, $sender.ClientRectangle, $sender.Tag.Fore, [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix, SingleLine') })
+    $b.add_MouseEnter({ $this.Tag.Hover = $true; $this.Invalidate() })
+    $b.add_MouseLeave({ $this.Tag.Hover = $false; $this.Invalidate() })
+    $b
+}
+
+# macOS-style close button: a small round x in the top-left corner, shown while the mouse is over the card
+function New-CloseCircle([scriptblock]$OnClick) {
+    $x = New-Object Windows.Forms.Label
+    $x.UseMnemonic = $false; $x.AutoSize = $false; $x.Text = ''; $x.Cursor = 'Hand'; $x.Visible = $false
+    $x.BackColor = $script:P.Back; $x.SetBounds(5, 5, 20, 20)
+    $x.add_Paint({ param($sender, $evt)
+            $g = $evt.Graphics; $g.Clear($sender.BackColor); $g.SmoothingMode = 'AntiAlias'
+            $g.FillEllipse((New-Object Drawing.SolidBrush $script:P.CloseBack), 1, 1, 17, 17)
+            $g.DrawEllipse((New-Object Drawing.Pen $script:P.Border), 1, 1, 17, 17)
+            $pen = New-Object Drawing.Pen $script:P.CloseFore, 1.6
+            $g.DrawLine($pen, 6.5, 6.5, 12.5, 12.5); $g.DrawLine($pen, 12.5, 6.5, 6.5, 12.5) })
+    $x.add_Click($OnClick)
+    $x
+}
+
+# shows the close circle while the mouse is anywhere over the card (the form or any control on it)
+function Register-CloseHover($f, $close) {
+    $f.Tag = @{ Key = $f.Tag; Close = $close }
+    $show = { $c = $this.FindForm(); if (-not $c) { $c = $this }; $c.Tag.Close.Visible = $true }
+    $hide = {
+        $c = $this.FindForm(); if (-not $c) { $c = $this }
+        if (-not $c.ClientRectangle.Contains($c.PointToClient([Windows.Forms.Cursor]::Position))) { $c.Tag.Close.Visible = $false }
+    }
+    $all = @($f) + @($f.Controls) + @($f.Controls | ForEach-Object { $_.Controls })
+    foreach ($ctl in $all) { if ($ctl) { $ctl.add_MouseEnter($show); $ctl.add_MouseLeave($hide) } }
+}
+
+function Get-CardKey($ctl) { $f = $ctl.FindForm(); if ($f.Tag -is [hashtable]) { $f.Tag.Key } else { $f.Tag } }
+
 function New-CardForm($card) {
-    $W = $CardWidth; $pad = 18; $iw = $W - $pad - 16
+    $W = $CardWidth; $tx = 58; $iw = $W - $tx - 18
     $ev   = @($card.Events)
     $last = $ev[-1]
     $f = New-Object JMW.CardForm
@@ -747,26 +811,28 @@ function New-CardForm($card) {
     $f.BackColor = $script:P.Back; $f.Width = $W; $f.Tag = $card.Key; $f.Text = "$AppName - $($card.Key)"
     $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
 
+    # app icon tile, top left
+    $icon = New-Object Windows.Forms.PictureBox
+    $icon.SizeMode = 'Zoom'; $icon.Image = $script:AppIconBitmap; $icon.BackColor = [Drawing.Color]::Transparent; $icon.SetBounds(16, 16, 32, 32)
+
     $summary = if ($last.Summary) { $last.Summary } elseif ($script:Tickets[$card.Key]) { $script:Tickets[$card.Key].Summary } else { '' }
-    $title = New-CardLabel $(if ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }) (New-Object Drawing.Font('Segoe UI Semibold', 10.5)) ($script:P.Title)
-    $title.AutoEllipsis = $true; $title.Cursor = 'Hand'; $title.SetBounds($pad, 12, $W - $pad - 44, 22)
-    $title.add_Click({ Open-CardTicket $this.FindForm().Tag })
+    $title = New-CardLabel $(if ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }) (Get-UiFont Semibold 10.5) ($script:P.Title)
+    $title.AutoEllipsis = $true; $title.Cursor = 'Hand'; $title.SetBounds($tx, 13, $iw - 76, 22)
+    $title.add_Click({ Open-CardTicket (Get-CardKey $this) })
 
-    $close = New-CardLabel $CloseGlyph (New-Object Drawing.Font('Segoe UI', 10)) ($script:P.Faint)
-    $close.TextAlign = 'MiddleCenter'; $close.Cursor = 'Hand'; $close.SetBounds($W - 38, 8, 30, 28)
-    $close.add_MouseEnter({ $this.BackColor = $script:P.Hover })
-    $close.add_MouseLeave({ $this.BackColor = [Drawing.Color]::Transparent })
-    $close.add_Click({ Remove-Card $this.FindForm().Tag })
+    # time, top right (gray, small), as on macOS
+    $whenText = if ($last.Time -gt (Get-Date).AddMinutes(-1)) { 'now' } else { Format-CardTime $last.Time }
+    $time = New-CardLabel $whenText (Get-UiFont Text 8.5) ($script:P.Muted)
+    $time.TextAlign = 'MiddleRight'; $time.SetBounds($W - 18 - 74, 13, 74, 22)
 
-    $when = Format-CardTime $last.Time
-    $metaText = if ($ev.Count -gt 1) { "$($last.Reason) $Dot $($ev.Count) updates $Dot latest $when" } else { "$($last.Reason) $Dot $when" }
-    $meta = New-CardLabel $metaText (New-Object Drawing.Font('Segoe UI', 8.5)) ($script:P.Muted)
-    $meta.AutoEllipsis = $true; $meta.SetBounds($pad, 36, $iw, 18)
+    $metaText = if ($ev.Count -gt 1) { "$($last.Reason) $Dot $($ev.Count) updates" } else { $last.Reason }
+    $meta = New-CardLabel $metaText (Get-UiFont Text 9) ($script:P.Muted)
+    $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $iw, 18)
 
     $full  = Get-CardText $card
     $short = Get-ShortText $full
     $shown = if ($card.Expanded) { $full } else { $short.Text }
-    $bodyFont = New-Object Drawing.Font('Segoe UI', 9.5)
+    $bodyFont = Get-UiFont Text 9.5
     $maxH = [int]([Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height * 0.55)
     $h = Measure-TextHeight $shown $bodyFont $iw
     $scroll = $h -gt $maxH
@@ -777,34 +843,27 @@ function New-CardForm($card) {
     $panel = New-Object Windows.Forms.Panel
     $panel.AutoScroll = $scroll
     $panelH = [Math]::Min($h + 4, $maxH)
-    $panel.SetBounds($pad, 60, $iw, $panelH)
+    $panel.SetBounds($tx, 58, $iw, $panelH)
     $panel.Controls.Add($body)
     # the mouse wheel scrolls a long note
     $body.add_MouseWheel({ param($sender, $evt)
             $p = $sender.Parent
             if ($p.AutoScroll) { $p.AutoScrollPosition = New-Object Drawing.Point 0, ([Math]::Max(0, - $p.AutoScrollPosition.Y - $evt.Delta)) } })
 
-    $y = 60 + $panelH + 12
-    $open = New-Object Windows.Forms.Button
-    $open.Text = 'Open ticket'; $open.FlatStyle = 'Flat'; $open.FlatAppearance.BorderSize = 0
-    $open.BackColor = $script:P.Accent; $open.ForeColor = [Drawing.Color]::White; $open.Font = New-Object Drawing.Font('Segoe UI Semibold', 9)
-    $open.Cursor = 'Hand'; $open.SetBounds($pad, $y, 104, 30); $open.TabStop = $false
-    $open.add_Click({ Open-CardTicket $this.FindForm().Tag })
+    $y = 58 + $panelH + 12
+    $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $tx $y 104 28
+    $open.add_Click({ Open-CardTicket (Get-CardKey $this) })
     $f.Controls.Add($open)
     if ($short.Cut -or $card.Expanded) {
-        $more = New-Object Windows.Forms.Button
-        $more.Text = $(if ($card.Expanded) { 'Show less' } else { 'Show more' })
-        $more.FlatStyle = 'Flat'; $more.FlatAppearance.BorderColor = $script:P.ButtonBorder
-        $more.BackColor = $script:P.ButtonBack; $more.ForeColor = $script:P.ButtonText; $more.Font = New-Object Drawing.Font('Segoe UI', 9)
-        $more.Cursor = 'Hand'; $more.SetBounds($pad + 112, $y, 96, 30); $more.TabStop = $false
-        $more.add_Click({ Switch-CardExpanded $this.FindForm().Tag })
+        $more = New-PillButton $(if ($card.Expanded) { 'Show less' } else { 'Show more' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($tx + 112) $y 96 28
+        $more.add_Click({ Switch-CardExpanded (Get-CardKey $this) })
         $f.Controls.Add($more)
     }
-    $f.Height = $y + 30 + 14
+    $f.Height = $y + 28 + 16
     Set-CardShape $f
-    $accent = New-Object Windows.Forms.Panel
-    $accent.BackColor = $script:P.Accent; $accent.SetBounds(0, 0, 5, $f.Height)
-    $f.Controls.AddRange(@($accent, $title, $close, $meta, $panel))
+    $close = New-CloseCircle { Remove-Card (Get-CardKey $this) }
+    $f.Controls.AddRange(@($close, $icon, $title, $time, $meta, $panel))   # first added is on top: the x sits over the icon's corner
+    Register-CloseHover $f $close
     $f
 }
 
@@ -814,11 +873,11 @@ function Get-CardStrip {
     $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
     $f.BackColor = $script:P.StripBack; $f.Width = $CardWidth; $f.Height = 30; $f.Text = "$AppName - notifications"
     $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
-    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $font = Get-UiFont Text 9
     $info = New-CardLabel '' $font ($script:P.StripText)
     $info.TextAlign = 'MiddleLeft'; $info.SetBounds(14, 1, 230, 28); $info.Cursor = 'Hand'
     $info.add_Click({ Show-RecentWindow })
-    $all = New-CardLabel 'Dismiss all' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $all = New-CardLabel 'Dismiss all' (Get-UiFont Semibold 9) $script:P.Link
     $all.TextAlign = 'MiddleRight'; $all.SetBounds($CardWidth - 114, 1, 100, 28); $all.Cursor = 'Hand'
     $all.add_Click({ Clear-Cards })
     $f.Controls.AddRange(@($info, $all))
@@ -1170,19 +1229,17 @@ function New-BriefingForm($rows) {
     $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
 
     $hello = if ((Get-Date).Hour -lt 12) { 'Good morning' } elseif ((Get-Date).Hour -lt 17) { 'Good afternoon' } else { 'Good evening' }
-    $title = New-CardLabel "$hello $Dot your open tickets for $((Get-Date).ToString('dddd, MMMM d'))" (New-Object Drawing.Font('Segoe UI Semibold', 12)) $dark
+    $title = New-CardLabel "$hello $Dot your open tickets for $((Get-Date).ToString('dddd, MMMM d'))" (Get-UiFont Semibold 12) $dark
     $title.SetBounds($pad, 14, $W - $pad - 50, 26)
-    $close = New-CardLabel $CloseGlyph (New-Object Drawing.Font('Segoe UI', 10)) ($script:P.Faint)
-    $close.TextAlign = 'MiddleCenter'; $close.Cursor = 'Hand'; $close.SetBounds($W - 40, 10, 30, 28)
-    $close.add_MouseEnter({ $this.BackColor = $script:P.Hover })
-    $close.add_MouseLeave({ $this.BackColor = [Drawing.Color]::Transparent })
-    $close.add_Click({ $f = $this.FindForm(); $f.Hide(); [void]$script:CardTrash.Add($f); $script:BriefingForm = $null; Update-CardStack })
+    # macOS-style round x; on the briefing it always shows, top right, so it never covers the title
+    $close = New-CloseCircle { $f = $this.FindForm(); $f.Hide(); [void]$script:CardTrash.Add($f); $script:BriefingForm = $null; Update-CardStack }
+    $close.Visible = $true; $close.SetBounds($W - 34, 14, 20, 20)
     $f.Controls.AddRange(@($title, $close))
 
     # summary
     $y = 46
     $sumLines = @(Get-BriefingSummary $rows)
-    $bold = New-Object Drawing.Font('Segoe UI Semibold', 9.5); $norm = New-Object Drawing.Font('Segoe UI', 9.5)
+    $bold = Get-UiFont Semibold 9.5; $norm = Get-UiFont Text 9.5
     for ($i = 0; $i -lt $sumLines.Count; $i++) {
         $font = if ($i -eq 0) { $bold } else { $norm }
         $h = Measure-TextHeight $sumLines[$i] $font ($W - 2 * $pad)
@@ -1214,33 +1271,31 @@ function New-BriefingForm($rows) {
         $tip.SetToolTip($bar, "Priority: $($r.Priority)")
 
         $ds = Get-DueStyle $r.Due
-        $badgeFont = New-Object Drawing.Font('Segoe UI Semibold', 8.5)
+        $badgeFont = Get-UiFont Semibold 8.5
         $bw = [Windows.Forms.TextRenderer]::MeasureText($ds.Text, $badgeFont).Width + 16
-        $badge = New-CardLabel $ds.Text $badgeFont $ds.Fore
-        $badge.BackColor = $ds.Back; $badge.TextAlign = 'MiddleCenter'; $badge.SetBounds($rw - $bw - 16, 10, $bw, 20)
-        $badge.Region = New-Object Drawing.Region (Get-RoundPath $bw 20 4)
-        Add-BriefingClick $badge $r.Url
+        $badge = New-PillButton $ds.Text $ds.Back $ds.Fore $badgeFont ($rw - $bw - 16) 10 $bw 20   # due date as a rounded pill
+        $badge.Tag.Url = $r.Url; $badge.add_Click({ Open-Url $this.Tag.Url })   # not Add-BriefingClick: the pill keeps its colors in Tag
         if ($r.Due) { $tip.SetToolTip($badge, 'Due ' + $r.Due.ToString('dddd, MMMM d')) }
 
-        $key = New-CardLabel $r.Key (New-Object Drawing.Font('Segoe UI Semibold', 10)) $dark
+        $key = New-CardLabel $r.Key (Get-UiFont Semibold 10) $dark
         $kw = [Windows.Forms.TextRenderer]::MeasureText($r.Key, $key.Font).Width + 2
         $key.SetBounds(18, 9, $kw, 22); Add-BriefingClick $key $r.Url
-        $sumW = $rw - $bw - 16 - (18 + $kw + 4) - 10; $sumFont = New-Object Drawing.Font('Segoe UI', 10); $sum = New-CardLabel (Get-FitText $r.Summary $sumFont $sumW) $sumFont $dark
+        $sumW = $rw - $bw - 16 - (18 + $kw + 4) - 10; $sumFont = Get-UiFont Text 10; $sum = New-CardLabel (Get-FitText $r.Summary $sumFont $sumW) $sumFont $dark
         $sum.SetBounds(18 + $kw + 4, 9, $sumW, 22); $sum.AutoSize = $true   # text is already cut to fit; one line, never wrapped; Add-BriefingClick $sum $r.Url
         $tip.SetToolTip($sum, $r.Summary)
 
         $metaText = "$($r.Status) $Dot $($r.Priority) priority $Dot $($r.Role)"
-        $metaFont = New-Object Drawing.Font('Segoe UI', 8.5); $meta = New-CardLabel (Get-FitText $metaText $metaFont ($rw - 200)) $metaFont $gray
+        $metaFont = Get-UiFont Text 8.5; $meta = New-CardLabel (Get-FitText $metaText $metaFont ($rw - 200)) $metaFont $gray
         $meta.SetBounds(18, 32, $rw - 200, 18); $meta.AutoSize = $true; Add-BriefingClick $meta $r.Url
         $row.Controls.AddRange(@($bar, $badge, $key, $sum, $meta))
         if ($r.WaitingOnYou) {
-            $wait = New-CardLabel "Waiting on you" (New-Object Drawing.Font('Segoe UI Semibold', 8.5)) $script:P.Link
+            $wait = New-CardLabel "Waiting on you" (Get-UiFont Semibold 8.5) $script:P.Link
             $wait.TextAlign = 'MiddleRight'; $wait.SetBounds($rw - 196, 32, 180, 18); Add-BriefingClick $wait $r.Url
             $tip.SetToolTip($wait, "The newest comment is from $($r.WaitingFrom)")
             $row.Controls.Add($wait)
         }
         $lastText = if ($r.LastWhen) { "$($r.LastWho), $(Format-WhenShort $r.LastWhen): $($r.LastText)" } else { $r.LastText }
-        $lastFont = New-Object Drawing.Font('Segoe UI', 9); $last = New-CardLabel (Get-FitText $lastText $lastFont ($rw - 34)) $lastFont ($script:P.Last)
+        $lastFont = Get-UiFont Text 9; $last = New-CardLabel (Get-FitText $lastText $lastFont ($rw - 34)) $lastFont ($script:P.Last)
         $last.SetBounds(18, 51, $rw - 34, 20); $last.AutoSize = $true; Add-BriefingClick $last $r.Url
         $full = if ($lastText.Length -gt 600) { $lastText.Substring(0, 597) + '...' } else { $lastText }
         $tip.SetToolTip($last, ($full -replace '(.{1,90})(\s|$)', "`$1`n").Trim())
@@ -1251,7 +1306,7 @@ function New-BriefingForm($rows) {
         $ry += $rowH
     }
     if (-not $rows.Count) {
-        $none = New-CardLabel 'No open tickets. Enjoy the day!' (New-Object Drawing.Font('Segoe UI', 10)) $gray
+        $none = New-CardLabel 'No open tickets. Enjoy the day!' (Get-UiFont Text 10) $gray
         $none.SetBounds($pad, 14, $W - 2 * $pad, 24); $list.Controls.Add($none); $ry = 50
     }
     $listH = [Math]::Min($ry, $maxList)
@@ -1264,13 +1319,13 @@ function New-BriefingForm($rows) {
     # footer
     $sep2 = New-Object Windows.Forms.Panel; $sep2.BackColor = $script:P.Sep; $sep2.SetBounds(0, $y, $W, 1); $f.Controls.Add($sep2)
     $y += 1
-    $legend = New-CardLabel "Left bar = priority $Dot label = due date $Dot click a ticket to open it" (New-Object Drawing.Font('Segoe UI', 8.5)) $gray
+    $legend = New-CardLabel "Left bar = priority $Dot label = due date $Dot click a ticket to open it" (Get-UiFont Text 8.5) $gray
     $legend.TextAlign = 'MiddleLeft'; $legend.SetBounds($pad, $y + 6, 380, 26)
     $jql = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($script:S.BriefingJql + ' ORDER BY duedate ASC, priority DESC')
-    $all = New-CardLabel 'Open list in Jira' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $all = New-CardLabel 'Open list in Jira' (Get-UiFont Semibold 9) $script:P.Link
     $all.TextAlign = 'MiddleRight'; $all.SetBounds($W - 150 - $pad, $y + 6, 150, 26); $all.Cursor = 'Hand'; $all.Tag = $jql
     $all.add_Click({ Open-Url $this.Tag })
-    $ref = New-CardLabel 'Refresh' (New-Object Drawing.Font('Segoe UI Semibold', 9)) $script:P.Link
+    $ref = New-CardLabel 'Refresh' (Get-UiFont Semibold 9) $script:P.Link
     $ref.TextAlign = 'MiddleRight'; $ref.SetBounds($W - 150 - $pad - 80, $y + 6, 70, 26); $ref.Cursor = 'Hand'
     $ref.add_Click({ [void](Show-Briefing -Manual) })
     $f.Controls.AddRange(@($legend, $all, $ref))
@@ -1338,7 +1393,7 @@ function Open-Url([string]$u) { if ($u) { Start-Process $u } }
 function New-ListForm([string]$Title, [string[]]$Columns) {
     $f  = New-Object Windows.Forms.Form
     $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'CenterScreen'; $f.Icon = $script:AppIcon
-    $f.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $f.Font = Get-UiFont Text 9
     $lv = New-Object Windows.Forms.ListView
     $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.Dock = 'Fill'; $lv.HideSelection = $false; $lv.MultiSelect = $false
     foreach ($c in $Columns) { $n, $w = $c -split ':'; [void]$lv.Columns.Add($n, [int]$w) }
