@@ -99,10 +99,17 @@ $LogPath      = Join-Path $StateDir 'watcher.log'
 $IconPngPath  = Join-Path $StateDir 'icon.png'
 $CardsPath    = Join-Path $StateDir 'cards.json'   # notification cards still open, shown again after a restart
 $InboxDir     = Join-Path $StateDir 'inbox'        # -TestToast / -Once -OnlyKey drop cards here for the running app
+# 2026-12-17 (version 1.2.0): Remind me later, Focus mode and next-step notes
+$SnoozePath   = Join-Path $StateDir 'reminders.json'   # cards put away with Remind me later, and when they come back
+$FocusPath    = Join-Path $StateDir 'focus.json'       # a focus session in progress, and the updates it is holding
+$NotesPath    = Join-Path $StateDir 'next-steps.json'  # your next-step note per ticket
+$FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished focus session (for Your progress)
 
 # 2026-12-17: the version, for updates. Raise it for each release, and tag the commit to match (v1.1.0 for '1.1.0');
 # installed copies pick up the highest vX.Y.Z tag on GitHub (see "updates" below).
-$AppVersion = '1.1.0'
+# $AppVersion = '1.1.0'   # 2026-12-17: updates, sign-in window
+# $AppVersion = '1.2.0'   # 2026-12-17: Remind me later, Focus mode, next-step notes
+$AppVersion = '1.3.0'     # 2026-12-17: Your progress (week and month to date, past periods)
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -161,6 +168,8 @@ $Defaults = [ordered]@{
     AutoUpdate                    = $true     # 2026-12-17: install new versions from GitHub by itself, then restart
     UpdateRepo                    = 'earlalcoseba-rs/Jira-Ticket-Watch'   # where new versions come from (GitHub tags vX.Y.Z)
     UpdateCheckHours              = 6
+    # 1.3.0, Your progress: which tickets are documentation (Confluence pages you create count too)
+    DocumentationJql              = 'summary ~ "documentation"'
 }
 
 function Get-Settings {
@@ -367,7 +376,8 @@ function Invoke-JiraScan([datetime]$SinceUtc) {
     try {
         $next = $null
         do {
-            $body = @{ jql = $jql; fields = @('summary', 'status', 'project'); maxResults = 100 }
+            # $body = @{ jql = $jql; fields = @('summary', 'status', 'project'); maxResults = 100 }   # before 2026-12-17
+            $body = @{ jql = $jql; fields = @('summary', 'status', 'project', 'priority', 'duedate'); maxResults = 100 }   # priority and due date decide what gets through Focus mode
             if ($next) { $body.nextPageToken = $next }
             $res = Invoke-RestMethod -Method Post -Uri "$base/search/jql" -Headers $h -ContentType 'application/json' -Body (ConvertTo-Json $body -Depth 4) -TimeoutSec 30
             $issues += @($res.issues | Where-Object { $_ })
@@ -393,6 +403,8 @@ function Invoke-JiraScan([datetime]$SinceUtc) {
                 $t.Summary = [string]$i.fields.summary; $t.Status = [string]$i.fields.status.name; Save-Tickets
             }
             if (-not $e) { continue }
+            $e | Add-Member NoteProperty Priority ([string]$i.fields.priority.name) -Force
+            $e | Add-Member NoteProperty Due ([string]$i.fields.duedate) -Force
             if ($e.RoleChange -eq 'add-assignee') { Add-TicketRole $e.Key 'assignee' $e.Summary 'jira' }
             elseif ($e.RoleChange -eq 'remove-assignee') { Remove-TicketRole $e.Key 'assignee' }
             [void]$events.Add($e)
@@ -507,7 +519,8 @@ function Send-Notifications($events) {
     foreach ($e in $events) { Add-History $e }
     if ($script:Paused) { return }
     if ($script:S.NotificationStyle -eq 'toasts' -or -not $script:CardsAvailable) { Send-Toasts $events; return }
-    if ($script:IsMainApp) { Add-Cards $events; return }
+    # if ($script:IsMainApp) { Add-Cards $events; return }   # before 2026-12-17
+    if ($script:IsMainApp) { Add-IncomingCards $events; return }   # Focus mode holds back what isn't urgent
     # this is a second copy (-TestToast or -Once -OnlyKey): hand the cards to the running app
     if (Test-AppRunning) { Send-ToRunningApp $events }
     else { Write-Output 'The tray app is not running, so a Windows notification was shown instead of a card.'; Send-Toasts $events }
@@ -646,6 +659,7 @@ function ConvertTo-PlainEvent($e) {
         Changes = @($e.Changes | Where-Object { $_ })
         Comments = @($e.Comments | Where-Object { $_ } | ForEach-Object { [ordered]@{ Author = $_.Author; Internal = [bool]$_.Internal; Text = $_.Text } })
         Summary = $e.Summary; Reason = $e.Reason; Url = $e.Url; EntryId = $e.EntryId
+        Priority = [string]$e.Priority; Due = [string]$e.Due   # 2026-12-17, for Focus mode
     }
 }
 
@@ -658,6 +672,7 @@ function ConvertTo-CardEvent($o) {
         Changes = @($o.Changes | Where-Object { $_ } | ForEach-Object { [string]$_ })
         Comments = @($o.Comments | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Author = [string]$_.Author; Internal = [bool]$_.Internal; Text = [string]$_.Text } })
         Summary = [string]$o.Summary; Reason = [string]$o.Reason; Url = [string]$o.Url; EntryId = [string]$o.EntryId; Subject = ''
+        Priority = [string]$o.Priority; Due = [string]$o.Due
     }
 }
 
@@ -840,6 +855,7 @@ function New-CardForm($card) {
     $time.TextAlign = 'MiddleRight'; $time.SetBounds($W - 18 - 74, 13, 74, 22)
 
     $metaText = if ($ev.Count -gt 1) { "$($last.Reason) $Dot $($ev.Count) updates" } else { $last.Reason }
+    if ($card.Reminder) { $metaText = "Reminder $Dot $metaText" }   # 2026-12-17: back from Remind me later
     $meta = New-CardLabel $metaText (Get-UiFont Text 9) ($script:P.Muted)
     $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $iw, 18)
 
@@ -864,14 +880,44 @@ function New-CardForm($card) {
             $p = $sender.Parent
             if ($p.AutoScroll) { $p.AutoScrollPosition = New-Object Drawing.Point 0, ([Math]::Max(0, - $p.AutoScrollPosition.Y - $evt.Delta)) } })
 
-    $y = 58 + $panelH + 12
-    $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $tx $y 104 28
+    # $y = 58 + $panelH + 12   # before 2026-12-17
+    # $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $tx $y 104 28
+    # $open.add_Click({ Open-CardTicket (Get-CardKey $this) })
+    # $f.Controls.Add($open)
+    # if ($short.Cut -or $card.Expanded) {
+    #     $more = New-PillButton $(if ($card.Expanded) { 'Show less' } else { 'Show more' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($tx + 112) $y 96 28
+    #     $more.add_Click({ Switch-CardExpanded (Get-CardKey $this) })
+    #     $f.Controls.Add($more)
+    # }
+    # $f.Height = $y + 28 + 16
+    # 2026-12-17: your next-step note for the ticket (or a link to add one), then Open ticket / Show more / Later
+    $y = 58 + $panelH + 10
+    if ($card.Key -ne 'PREVIEW') {
+        $note = Get-NextStep $card.Key
+        if ($note) {
+            $nb = New-NoteBox "Next step: $note" $tx $y $iw
+            $nb.add_Click({ Show-NextStepWindow (Get-CardKey $this) })
+            $f.Controls.Add($nb); $y += $nb.Height + 10
+        }
+        else {
+            $add = New-CardLabel '+ Add a next step' (Get-UiFont Text 9) ($script:P.Link); $add.Cursor = 'Hand'; $add.SetBounds($tx, $y - 2, 160, 20)
+            $add.add_Click({ Show-NextStepWindow (Get-CardKey $this) })
+            $f.Controls.Add($add); $y += 24
+        }
+    }
+    $bx = $tx
+    $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $bx $y 100 28
     $open.add_Click({ Open-CardTicket (Get-CardKey $this) })
-    $f.Controls.Add($open)
+    $f.Controls.Add($open); $bx += 108
     if ($short.Cut -or $card.Expanded) {
-        $more = New-PillButton $(if ($card.Expanded) { 'Show less' } else { 'Show more' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($tx + 112) $y 96 28
+        $more = New-PillButton $(if ($card.Expanded) { 'Show less' } else { 'Show more' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) $bx $y 92 28
         $more.add_Click({ Switch-CardExpanded (Get-CardKey $this) })
-        $f.Controls.Add($more)
+        $f.Controls.Add($more); $bx += 100
+    }
+    if ($card.Key -ne 'PREVIEW') {
+        $later = New-PillButton 'Later' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) $bx $y 72 28
+        $later.add_Click({ Show-LaterMenu (Get-CardKey $this) $this })
+        $f.Controls.Add($later)
     }
     $f.Height = $y + 28 + 16
     Set-CardShape $f
@@ -901,12 +947,24 @@ function Get-CardStrip {
     $f
 }
 
-function Add-Cards($events, [switch]$Quiet) {
+# function Add-Cards($events, [switch]$Quiet) {   # before 2026-12-17
+# 2026-12-17: -Urgent marks cards that show during Focus mode; a new update on a card put away with Remind me later
+# brings that card back now, with its earlier updates
+function Add-Cards($events, [switch]$Quiet, [switch]$Urgent) {
     foreach ($e in @($events | Where-Object { $_ })) {
         $k = $e.Key
         $card = $script:CardMap[$k]
-        if (-not $card) { $card = @{ Key = $k; Events = (New-Object System.Collections.ArrayList); Expanded = $false; Form = $null }; $script:CardMap[$k] = $card }
+        # if (-not $card) { $card = @{ Key = $k; Events = (New-Object System.Collections.ArrayList); Expanded = $false; Form = $null }; $script:CardMap[$k] = $card }   # before 2026-12-17
+        if (-not $card) {
+            $card = @{ Key = $k; Events = (New-Object System.Collections.ArrayList); Expanded = $false; Form = $null; Reminder = $false; FocusShow = $false }
+            if ($script:Snoozed -and $script:Snoozed.ContainsKey($k)) {
+                foreach ($old in @($script:Snoozed[$k].Events)) { [void]$card.Events.Add($old) }
+                $script:Snoozed.Remove($k); Save-Snoozed
+            }
+            $script:CardMap[$k] = $card
+        }
         else { [void]$script:CardOrder.Remove($k) }
+        if ($Urgent) { $card.FocusShow = $true }
         [void]$card.Events.Add($e)
         [void]$script:CardOrder.Add($k)                     # newest card goes on top
         if ($card.Form) { Remove-CardForm $card }           # rebuilt with the new update
@@ -914,6 +972,337 @@ function Add-Cards($events, [switch]$Quiet) {
     if (-not $Quiet) { $script:CardsPendingSound = $true }
     Save-Cards
     Update-CardStack
+}
+
+# ---------------------------------------------------------------- next-step notes (added 2026-12-17)
+# One short line per ticket: the next thing to do on it. It shows on that ticket's cards and in the morning
+# briefing, so after a switch you see where you left off. Kept in next-steps.json.
+$script:Notes = @{}
+
+function Get-Notes {
+    $script:Notes = @{}
+    if (-not (Test-Path $NotesPath)) { return }
+    try { (Get-Content -Raw -Encoding UTF8 $NotesPath | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $script:Notes[$_.Name] = [string]$_.Value.Text } }
+    catch { Write-Log "Could not read next steps: $($_.Exception.Message)" }
+}
+
+function Get-NextStep([string]$k) { if ($script:Notes.ContainsKey($k)) { $script:Notes[$k] } else { '' } }
+
+function Set-NextStep([string]$k, [string]$Text) {
+    $Text = ($Text -replace '\s+', ' ').Trim()
+    if ($Text) { $script:Notes[$k] = $Text } else { $script:Notes.Remove($k) }
+    try {
+        $o = [ordered]@{}
+        foreach ($n in ($script:Notes.Keys | Sort-Object)) { $o[$n] = [ordered]@{ Text = $script:Notes[$n]; Saved = (Get-Date).ToString('o') } }
+        ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $NotesPath
+    }
+    catch { Write-Log "Could not save the next step: $($_.Exception.Message)" }
+    # redraw what shows it: this ticket's card and the briefing
+    if ($script:CardMap[$k]) { Remove-CardForm $script:CardMap[$k] }
+    if ((Test-BriefingOpen) -and $script:BriefingRows) {
+        $old = $script:BriefingForm
+        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        $old.Hide(); [void]$script:CardTrash.Add($old)
+    }
+    Update-CardStack
+}
+
+# a rounded, tinted box with wrapped text (the next step on a card)
+function New-NoteBox([string]$Text, [int]$x, [int]$y, [int]$w) {
+    $font = Get-UiFont Text 9
+    $h = (Measure-TextHeight $Text $font ($w - 16)) + 10
+    $b = New-Object Windows.Forms.Label
+    $b.UseMnemonic = $false; $b.AutoSize = $false; $b.Text = $Text; $b.Font = $font; $b.Cursor = 'Hand'
+    $b.BackColor = $script:P.Back; $b.SetBounds($x, $y, $w, $h)
+    $b.add_Paint({ param($sender, $evt)
+            $g = $evt.Graphics; $g.Clear($sender.BackColor); $g.SmoothingMode = 'AntiAlias'
+            $g.FillPath((New-Object Drawing.SolidBrush $script:P.LaterBack), (Get-RoundPath ($sender.Width - 1) ($sender.Height - 1) $CardRadius))
+            $r = New-Object Drawing.Rectangle 8, 5, ($sender.Width - 16), ($sender.Height - 10)
+            [Windows.Forms.TextRenderer]::DrawText($g, $sender.Text, $sender.Font, $r, $script:P.LaterFore, [Windows.Forms.TextFormatFlags]'WordBreak, TextBoxControl, NoPrefix') })
+    $b
+}
+
+function Test-NextStepOpen { [bool]($script:NoteForm -and -not $script:NoteForm.IsDisposed) }
+
+function Show-NextStepWindow([string]$k) {
+    if (Test-NextStepOpen) { $script:NoteForm.Close() }
+    $W = 440; $cw = $W - 48
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.TopMost = $true; $f.KeyPreview = $true
+    $f.Text = "$AppName - next step"; $f.BackColor = $script:P.Back; $f.Width = $W; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $summary = if ($script:Tickets[$k]) { $script:Tickets[$k].Summary } elseif ($script:CardMap[$k]) { @($script:CardMap[$k].Events)[-1].Summary } else { '' }
+    $title = New-CardLabel 'Next step' (Get-UiFont Semibold 12) ($script:P.Title); $title.SetBounds(24, 16, 300, 26)
+    $sub = New-CardLabel $(if ($summary) { "$k $Dot $summary" } else { $k }) (Get-UiFont Text 9) ($script:P.Muted); $sub.AutoEllipsis = $true; $sub.SetBounds(25, 42, $cw, 18)
+    $close = New-CloseCircle { $this.FindForm().Close() }; $close.SetBounds($W - 34, 12, 20, 20); $close.Visible = $true
+    Register-WindowDrag $f @($title, $sub)
+    $box = Set-InputStyle (New-Object Windows.Forms.TextBox); $box.BorderStyle = 'FixedSingle'; $box.MaxLength = 200
+    $box.Text = Get-NextStep $k; $box.SetBounds(24, 70, $cw, 26)
+    $hint = New-CardLabel 'One small, concrete action, like "Ask finance for the Q3 file". It shows on this ticket''s cards and in the morning briefing.' (Get-UiFont Text 8.5) ($script:P.Muted)
+    $hint.SetBounds(25, 100, $cw, 34)
+    $y = 142
+    $f.Controls.AddRange(@($close, $title, $sub, $box, $hint))
+    if (Get-NextStep $k) {
+        $done = New-PillButton 'Done, clear it' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 24 $y 110 30
+        $done.add_Click({ $t = $this.FindForm().Tag; $this.FindForm().Close(); Set-NextStep $t.Key '' })
+        $f.Controls.Add($done)
+    }
+    $cancel = New-PillButton 'Cancel' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 96 - 8 - 96) $y 96 30
+    $cancel.add_Click({ $this.FindForm().Close() })
+    $save = New-PillButton 'Save' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($W - 24 - 96) $y 96 30
+    $save.add_Click({ $t = $this.FindForm().Tag; $text = $t.Box.Text; $this.FindForm().Close(); Set-NextStep $t.Key $text })
+    $f.Controls.AddRange(@($cancel, $save))
+    $f.Height = $y + 30 + 20
+    $f.Tag = @{ Key = $k; Box = $box }
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.KeyCode -eq 'Enter') { $evt.SuppressKeyPress = $true; $t = $sender.Tag; $text = $t.Box.Text; $sender.Close(); Set-NextStep $t.Key $text } })
+    # next to the ticket's card if it is on screen, else in the middle of the screen
+    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $cf = if ($script:CardMap[$k]) { $script:CardMap[$k].Form } else { $null }
+    $f.StartPosition = 'Manual'
+    if ($cf -and $cf.Visible) { $f.Location = New-Object Drawing.Point ([Math]::Max($wa.Left, $cf.Left - $W - 10)), ([Math]::Min($cf.Top, $wa.Bottom - $f.Height)) }
+    else { $f.Location = New-Object Drawing.Point ($wa.Left + ($wa.Width - $W) / 2), ($wa.Top + ($wa.Height - $f.Height) / 2) }
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $f.add_Shown({ $b = $this.Tag.Box; [void]$b.Focus(); $b.SelectionStart = $b.Text.Length; $b.SelectionLength = 0 })   # cursor at the end, nothing selected
+    $script:NoteForm = $f
+    $f.Show(); $f.Activate()
+}
+
+# ---------------------------------------------------------------- Focus mode (added 2026-12-17)
+# Tray > Focus > 25 / 45 / 90 minutes. Cards on screen step aside and new updates wait, except urgent ones:
+# @mentions, tickets newly assigned to you, Highest/Blocker/Critical priority, or due today or overdue.
+# A bar in the corner counts down (and fills as time passes). When the time is up, everything that waited
+# shows at once, the bar offers another round, and reminders and the briefing that came due catch up.
+$script:Focus = $null
+$script:FocusDone = $null
+
+function Test-FocusActive { [bool]$script:Focus }
+
+function Test-UrgentEvent($e) {
+    if ([string]$e.Reason -match 'Mentioned you|^Assigned to you') { return $true }
+    if (@('Highest', 'Blocker', 'Critical') -contains [string]$e.Priority) { return $true }
+    $d = [datetime]::MinValue
+    if ($e.Due -and [datetime]::TryParse([string]$e.Due, [ref]$d) -and $d.Date -le (Get-Date).Date) { return $true }
+    $false
+}
+
+function Save-Focus {
+    if (-not $script:IsMainApp) { return }
+    try {
+        if (-not $script:Focus) { Remove-Item $FocusPath -ErrorAction SilentlyContinue; return }
+        $o = [ordered]@{ Until = $script:Focus.Until.ToString('o'); Minutes = $script:Focus.Minutes; Held = @($script:Focus.Held | ForEach-Object { ConvertTo-PlainEvent $_ }) }
+        if ($script:Focus.Started) { $o.Started = ([datetime]$script:Focus.Started).ToString('o') }
+        ConvertTo-Json -InputObject $o -Depth 7 | Set-Content -Encoding UTF8 $FocusPath
+    }
+    catch { Write-Log "Could not save focus: $($_.Exception.Message)" }
+}
+
+function Restore-Focus {
+    if (-not (Test-Path $FocusPath)) { return }
+    try {
+        $o = Get-Content -Raw -Encoding UTF8 $FocusPath | ConvertFrom-Json
+        $held = New-Object System.Collections.ArrayList
+        foreach ($x in @($o.Held | Where-Object { $_ })) { [void]$held.Add((ConvertTo-CardEvent $x)) }
+        $until = [datetime]::Parse([string]$o.Until, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+        $script:Focus = @{ Until = $until; Minutes = [int]$o.Minutes; Held = $held }
+        if ($o.Started) { $script:Focus.Started = [datetime]::Parse([string]$o.Started, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() }
+        if ($until -le (Get-Date)) { Stop-Focus }   # it ended while the app was closed: show what waited
+    }
+    catch { Write-Log "Could not read focus: $($_.Exception.Message)"; Remove-Item $FocusPath -ErrorAction SilentlyContinue }
+}
+
+function Start-Focus([int]$Minutes) {
+    $held = if ($script:Focus) { $script:Focus.Held } else { New-Object System.Collections.ArrayList }
+    if ($script:Focus) { Write-FocusLog }   # switching lengths mid-session: the time so far counts
+    $script:Focus = @{ Until = (Get-Date).AddMinutes($Minutes); Minutes = $Minutes; Held = $held; Started = Get-Date }
+    $script:FocusDone = $null
+    foreach ($c in @($script:CardMap.Values)) { $c.FocusShow = $false }   # cards already on screen step aside
+    Save-Focus
+    Write-Log "Focus started: $Minutes minutes"
+    Update-FocusBar; Update-CardStack
+}
+
+# 1.3.0: minutes actually focused go into focus-log.csv, for Your progress
+function Write-FocusLog {
+    if (-not $script:Focus -or -not $script:IsMainApp) { return }
+    $start = if ($script:Focus.Started) { $script:Focus.Started } else { $script:Focus.Until.AddMinutes(- $script:Focus.Minutes) }
+    $end = @((Get-Date), $script:Focus.Until) | Sort-Object | Select-Object -First 1
+    $mins = [Math]::Round(($end - $start).TotalMinutes)
+    if ($mins -lt 1) { return }
+    try {
+        if (-not (Test-Path $FocusLogPath)) { Set-Content -Path $FocusLogPath -Value 'Start,Minutes' -Encoding ASCII }
+        Add-Content -Path $FocusLogPath -Value ('{0},{1}' -f $start.ToString('s'), $mins) -Encoding ASCII
+    }
+    catch { Write-Log "Could not log focus time: $($_.Exception.Message)" }
+}
+
+function Stop-Focus {
+    if (-not $script:Focus) { return }
+    Write-FocusLog
+    $f = $script:Focus
+    $script:Focus = $null
+    $script:FocusDone = @{ Minutes = $f.Minutes; Count = @($f.Held).Count }
+    Save-Focus
+    Write-Log "Focus ended: $(@($f.Held).Count) updates had waited"
+    foreach ($c in @($script:CardMap.Values)) { $c.FocusShow = $false }
+    if (@($f.Held).Count) { Add-Cards @($f.Held) } else { Update-CardStack }
+    Update-FocusBar; Update-CardStack
+}
+
+function Close-FocusBar {
+    $script:FocusDone = $null
+    if ($script:FocusBar -and -not $script:FocusBar.IsDisposed) { $script:FocusBar.Hide(); [void]$script:CardTrash.Add($script:FocusBar) }
+    $script:FocusBar = $null
+    Update-CardStack
+}
+
+function Format-FocusLeft {
+    $left = $script:Focus.Until - (Get-Date)
+    if ($left.TotalSeconds -lt 0) { $left = [TimeSpan]::Zero }
+    '{0}:{1:00} left' -f [int][Math]::Floor($left.TotalMinutes), $left.Seconds
+}
+
+# the bar in the corner: a countdown while focusing (with a line that fills as time passes), then "Focus done"
+function Update-FocusBar {
+    if ($script:FocusBar -and -not $script:FocusBar.IsDisposed) { $script:FocusBar.Hide(); [void]$script:CardTrash.Add($script:FocusBar) }
+    $script:FocusBar = $null
+    if (-not $script:Focus -and -not $script:FocusDone) { return }
+    $W = $CardWidth
+    $f = New-Object JMW.CardForm
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.BackColor = $script:P.Back; $f.Width = $W; $f.Height = 50; $f.Text = "$AppName - focus"
+    $f.add_Paint({ param($sender, $evt)
+            Write-CardBorder $sender $evt.Graphics
+            if ($script:Focus) {
+                $total = [Math]::Max(1, $script:Focus.Minutes * 60)
+                $done = [Math]::Min(1.0, [Math]::Max(0.0, 1 - ($script:Focus.Until - (Get-Date)).TotalSeconds / $total))
+                $evt.Graphics.FillRectangle((New-Object Drawing.SolidBrush $script:P.Accent), 1, $sender.Height - 4, [int](($sender.Width - 2) * $done), 3)
+            } })
+    $big = New-CardLabel '' (Get-UiFont Semibold 10.5) ($script:P.Title); $big.SetBounds(16, 7, 250, 20)
+    $small = New-CardLabel '' (Get-UiFont Text 8.5) ($script:P.Muted); $small.SetBounds(16, 26, 250, 17)
+    $f.Controls.AddRange(@($big, $small))
+    if ($script:Focus) {
+        $big.Text = "Focus $Dot $(Format-FocusLeft)"
+        $n = @($script:Focus.Held).Count
+        $small.Text = if ($n) { "$n update$(if ($n -ne 1) { 's' }) waiting $Dot urgent ones still show" } else { "Until $($script:Focus.Until.ToString('h:mm tt')) $Dot urgent updates still show" }
+        $end = New-PillButton 'End now' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 16 - 84) 11 84 28
+        $end.add_Click({ Stop-Focus })
+        $f.Controls.Add($end)
+    }
+    else {
+        $big.Text = "Focus done $Dot nice work"
+        $n = $script:FocusDone.Count
+        $small.Text = if ($n) { "$n update$(if ($n -ne 1) { 's' }) came in while you focused" } else { 'Nothing came in while you focused' }
+        $again = New-PillButton "Another $($script:FocusDone.Minutes) min" $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($W - 16 - 64 - 8 - 112) 11 112 28
+        $again.add_Click({ Start-Focus $script:FocusDone.Minutes })
+        $ok = New-PillButton 'Close' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 16 - 64) 11 64 28
+        $ok.add_Click({ Close-FocusBar })
+        $f.Controls.AddRange(@($again, $ok))
+        # one sound for the end: the waiting cards bring their own, so only when nothing waited
+        if ($script:S.CardSound -and -not $n) { try { $wav = Join-Path $env:WINDIR 'Media\Windows Notify System Generic.wav'; if (Test-Path $wav) { (New-Object Media.SoundPlayer $wav).Play() } } catch { } }
+    }
+    Set-CardShape $f
+    $f.Opacity = [Math]::Max($f.Opacity, 0.95)   # a status bar to glance at: almost solid
+    $script:FocusBar = $f
+    $script:FocusBarBig = $big
+}
+
+# every second: the countdown, and the end of the session
+function Invoke-FocusTick {
+    if (-not $script:Focus) { return }
+    if ((Get-Date) -ge $script:Focus.Until) { Stop-Focus; return }
+    if ($script:FocusBar -and -not $script:FocusBar.IsDisposed) {
+        $script:FocusBarBig.Text = "Focus $Dot $(Format-FocusLeft)"
+        $script:FocusBar.Invalidate()
+    }
+}
+
+# new updates go through here: during Focus mode only urgent ones show, the rest wait for the end
+function Add-IncomingCards($events) {
+    if (-not $script:Focus) { Add-Cards $events; return }
+    $urgent = @($events | Where-Object { Test-UrgentEvent $_ })
+    foreach ($e in @($events | Where-Object { -not (Test-UrgentEvent $_) })) { [void]$script:Focus.Held.Add($e) }
+    Save-Focus
+    if ($urgent.Count) { Add-Cards $urgent -Urgent } else { Update-FocusBar; Update-CardStack }
+}
+
+# ---------------------------------------------------------------- Remind me later (added 2026-12-17)
+# Later on a card puts it away until a time you pick; then it comes back as a card marked "Reminder", with a sound.
+# A new update on that ticket brings it back right away. Kept in reminders.json, so a restart doesn't lose them.
+$script:Snoozed = @{}
+
+function Save-Snoozed {
+    if (-not $script:IsMainApp) { return }
+    try {
+        $all = @(foreach ($k in $script:Snoozed.Keys) {
+                [ordered]@{ Key = $k; Until = ([datetime]$script:Snoozed[$k].Until).ToString('o'); Events = @($script:Snoozed[$k].Events | ForEach-Object { ConvertTo-PlainEvent $_ }) } })
+        ConvertTo-Json -InputObject $all -Depth 7 | Set-Content -Encoding UTF8 $SnoozePath
+    }
+    catch { Write-Log "Could not save reminders: $($_.Exception.Message)" }
+}
+
+function Restore-Snoozed {
+    if (-not (Test-Path $SnoozePath)) { return }
+    try {
+        foreach ($o in @(Get-Content -Raw -Encoding UTF8 $SnoozePath | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ })) {
+            $ev = New-Object System.Collections.ArrayList
+            foreach ($x in @($o.Events | Where-Object { $_ })) { [void]$ev.Add((ConvertTo-CardEvent $x)) }
+            $script:Snoozed[[string]$o.Key] = @{ Until = [datetime]::Parse([string]$o.Until, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime(); Events = $ev }
+        }
+    }
+    catch { Write-Log "Could not read reminders: $($_.Exception.Message)" }
+}
+
+# 9:00 AM on the next weekday
+function Get-NextWorkMorning {
+    $d = (Get-Date).Date.AddDays(1)
+    while (@('Saturday', 'Sunday') -contains $d.DayOfWeek.ToString()) { $d = $d.AddDays(1) }
+    $d.AddHours(9)
+}
+
+function Show-LaterMenu([string]$k, $anchor) {
+    $m = New-Object Windows.Forms.ContextMenuStrip
+    $m.ShowImageMargin = $false; $m.BackColor = $script:P.Back; $m.ForeColor = $script:P.Text; $m.Font = Get-UiFont Text 9.5
+    $morning = Get-NextWorkMorning
+    $dayName = if ($morning.Date -eq (Get-Date).Date.AddDays(1)) { 'Tomorrow' } else { $morning.DayOfWeek.ToString() }
+    $choices = @(@('In 30 minutes', (Get-Date).AddMinutes(30)), @('In 1 hour', (Get-Date).AddHours(1)), @('In 2 hours', (Get-Date).AddHours(2)))
+    if ((Get-Date).Hour -lt 13) { $choices += , @('This afternoon, 2:00 PM', (Get-Date).Date.AddHours(14)) }
+    $choices += , @("$dayName, 9:00 AM", $morning)
+    $hdr = $m.Items.Add('Remind me')
+    $hdr.Enabled = $false
+    foreach ($c in $choices) {
+        $it = $m.Items.Add($c[0], $null, { Set-CardReminder $this.Tag.Key $this.Tag.Until })
+        $it.Tag = @{ Key = $k; Until = $c[1] }; $it.ForeColor = $script:P.Text
+    }
+    $m.Show($anchor, (New-Object Drawing.Point 0, $anchor.Height))
+}
+
+function Set-CardReminder([string]$k, [datetime]$Until) {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    $script:Snoozed[$k] = @{ Until = $Until; Events = $card.Events }
+    Remove-CardForm $card
+    $script:CardMap.Remove($k); [void]$script:CardOrder.Remove($k)
+    Save-Snoozed; Save-Cards; Update-CardStack
+    Write-Log "Reminder set: $k at $($Until.ToString('ddd h:mm tt'))"
+}
+
+# a reminder comes back (its time came, or you picked it from the tray's Reminders list)
+function Resume-Card([string]$k, [switch]$Quiet) {
+    $s = $script:Snoozed[$k]
+    if (-not $s) { return }
+    $script:Snoozed.Remove($k); Save-Snoozed
+    if (-not $script:CardMap[$k]) { $script:CardMap[$k] = @{ Key = $k; Events = (New-Object System.Collections.ArrayList); Expanded = $false; Form = $null; Reminder = $true; FocusShow = $false } }
+    else { $script:CardMap[$k].Reminder = $true }
+    Add-Cards @($s.Events) -Quiet:$Quiet
+}
+
+# every second: reminders that are due come back (after Focus mode, if one is on)
+function Invoke-ReminderTick {
+    if (-not $script:Snoozed.Count -or (Test-FocusActive)) { return }
+    $now = Get-Date
+    foreach ($k in @($script:Snoozed.Keys)) { if ($script:Snoozed[$k].Until -le $now) { Resume-Card $k } }
 }
 
 function Remove-CardForm($card) {
@@ -956,7 +1345,9 @@ function Update-CardStack {
         foreach ($k in $keys) { $c = $script:CardMap[$k]; if ($c.Form) { $c.Form.Hide() } }
         if ($script:CardStrip -and -not $script:CardStrip.IsDisposed) { $script:CardStrip.Hide() }
         if (Test-BriefingOpen) { $script:BriefingForm.Hide() }
-        $script:CardsHeld = ($keys.Count -gt 0) -or (Test-BriefingOpen)
+        if ($script:FocusBar -and -not $script:FocusBar.IsDisposed) { $script:FocusBar.Hide() }
+        # $script:CardsHeld = ($keys.Count -gt 0) -or (Test-BriefingOpen)   # before 2026-12-17
+        $script:CardsHeld = ($keys.Count -gt 0) -or (Test-BriefingOpen) -or [bool]$script:FocusBar
         return
     }
     $script:CardsHeld = $false
@@ -964,7 +1355,21 @@ function Update-CardStack {
     $gap = 8; $margin = 14
     # the morning briefing sits in the corner itself; notification cards stack above it
     $bottom = $wa.Bottom - $margin
-    if (Test-BriefingOpen) {
+    # 2026-12-17, Focus mode: the focus bar takes the corner; only urgent cards show, the rest (and the briefing) wait
+    if ($script:FocusBar -and -not $script:FocusBar.IsDisposed) {
+        $fb = $script:FocusBar
+        $fb.Location = New-Object Drawing.Point ($wa.Right - $fb.Width - $margin), ($bottom - $fb.Height)
+        if (-not $fb.Visible) { $fb.Show() }
+        $fb.TopMost = $true
+        $bottom = $fb.Top - $gap
+    }
+    if ($script:Focus) {
+        foreach ($k in $keys) { $c = $script:CardMap[$k]; if (-not $c.FocusShow -and $c.Form -and $c.Form.Visible) { $c.Form.Hide() } }
+        $keys = @($keys | Where-Object { $script:CardMap[$_].FocusShow })
+        if ((Test-BriefingOpen) -and $script:BriefingForm.Visible) { $script:BriefingForm.Hide() }
+    }
+    if ((Test-BriefingOpen) -and -not $script:Focus) {
+    # if (Test-BriefingOpen) {   # before 2026-12-17
         $bf = $script:BriefingForm
         $bf.Location = New-Object Drawing.Point ($wa.Right - $bf.Width - $margin), ($bottom - $bf.Height)
         if (-not $bf.Visible) { $bf.Show() }
@@ -1029,7 +1434,8 @@ function Invoke-CardTick {
                 try {
                     $ev = @(Get-Content -Raw -Encoding UTF8 $file.FullName | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ } | ForEach-Object { ConvertTo-CardEvent $_ })
                     Remove-Item $file.FullName
-                    if ($ev.Count -and -not $script:Paused) { Add-Cards $ev }
+                    # if ($ev.Count -and -not $script:Paused) { Add-Cards $ev }   # before 2026-12-17
+                    if ($ev.Count -and -not $script:Paused) { Add-IncomingCards $ev }
                 }
                 catch { Write-Log "Could not read a card from the inbox: $($_.Exception.Message)"; Remove-Item $file.FullName -ErrorAction SilentlyContinue }
             }
@@ -1037,10 +1443,14 @@ function Invoke-CardTick {
             $sr = Join-Path $InboxDir 'settings.request'
             if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; Show-SettingsWindow }
         }
-        if ($script:CardOrder.Count -or (Test-BriefingOpen)) {
+        # if ($script:CardOrder.Count -or (Test-BriefingOpen)) {   # before 2026-12-17
+        if ($script:CardOrder.Count -or (Test-BriefingOpen) -or $script:FocusBar) {
             $quiet = Test-QuietTime
             if ($quiet -ne $script:CardsHeld) { Update-CardStack }
         }
+        Invoke-FocusTick      # 2026-12-17: countdown and the end of a focus session
+        Invoke-ReminderTick   # 2026-12-17: cards whose Remind me later time has come
+        Invoke-ProgressTick   # 1.3.0: Your progress numbers arriving from the background
         Invoke-BriefingTick
     }
     catch { Write-Log "Card tick failed: $($_.Exception.Message)" }
@@ -1278,9 +1688,14 @@ function New-BriefingForm($rows) {
     $innerW = $W - 2   # leave the border visible
     $scrollW = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
     $maxList = [int]($wa.Height * 0.85) - $y - 50
-    $needScroll = ($rows.Count * $rowH) -gt $maxList
+    # $needScroll = ($rows.Count * $rowH) -gt $maxList   # before 2026-12-17
+    # 2026-12-17: a ticket with a next-step note gets one more line for it
+    $baseRowH = $rowH
+    $needScroll = (($rows | ForEach-Object { if (Get-NextStep $_.Key) { $baseRowH + 20 } else { $baseRowH } } | Measure-Object -Sum).Sum) -gt $maxList
     $rw = if ($needScroll) { $innerW - $scrollW } else { $innerW }
     foreach ($r in $rows) {
+        $nextStep = Get-NextStep $r.Key
+        $rowH = if ($nextStep) { $baseRowH + 20 } else { $baseRowH }
         $row = New-Object Windows.Forms.Panel; $row.SetBounds(0, $ry, $rw, $rowH); $row.BackColor = $script:P.Back
         Add-BriefingClick $row $r.Url
         $bar = New-Object Windows.Forms.Panel; $bar.BackColor = (Get-PriorityStyle $r.Priority).Color; $bar.SetBounds(0, 0, 6, $rowH - 1)
@@ -1317,6 +1732,22 @@ function New-BriefingForm($rows) {
         $full = if ($lastText.Length -gt 600) { $lastText.Substring(0, 597) + '...' } else { $lastText }
         $tip.SetToolTip($last, ($full -replace '(.{1,90})(\s|$)', "`$1`n").Trim())
         $row.Controls.Add($last)
+        # 2026-12-17: your next step (click to change it), or a small link to add one
+        if ($nextStep) {
+            $ns = New-CardLabel (Get-FitText "Next step: $nextStep" (Get-UiFont Semibold 9) ($rw - 34)) (Get-UiFont Semibold 9) ($script:P.Link)
+            $ns.SetBounds(18, 71, $rw - 34, 20); $ns.Cursor = 'Hand'; $ns.Tag = $r.Key
+            $ns.add_Click({ Show-NextStepWindow $this.Tag })
+            $tip.SetToolTip($ns, "Next step: $nextStep (click to change it)")
+            $row.Controls.Add($ns)
+        }
+        else {
+            $last.Width = [Math]::Min($last.Width, $rw - 34 - 100)
+            $last.Text = Get-FitText $lastText $lastFont ($rw - 34 - 100); $last.AutoSize = $false; $last.Width = $rw - 34 - 100
+            $ns = New-CardLabel '+ Next step' (Get-UiFont Text 8.5) ($script:P.Link)
+            $ns.TextAlign = 'MiddleRight'; $ns.SetBounds($rw - 16 - 96, 51, 96, 20); $ns.Cursor = 'Hand'; $ns.Tag = $r.Key
+            $ns.add_Click({ Show-NextStepWindow $this.Tag })
+            $row.Controls.Add($ns)
+        }
         $line = New-Object Windows.Forms.Panel; $line.BackColor = $script:P.RowLine; $line.SetBounds(18, $rowH - 1, $rw - 18, 1)
         $row.Controls.Add($line)
         $list.Controls.Add($row)
@@ -1398,10 +1829,365 @@ function Test-BriefingDue {
 function Invoke-BriefingTick {
     $req = Join-Path $InboxDir 'briefing.request'
     if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Show-Briefing -Manual) }
-    if ((Test-BriefingDue) -and -not (Test-QuietTime)) {
+    # if ((Test-BriefingDue) -and -not (Test-QuietTime)) {   # before 2026-12-17
+    if ((Test-BriefingDue) -and -not (Test-QuietTime) -and -not (Test-FocusActive)) {   # during Focus mode it waits for the end
         if (Show-Briefing) { $script:LastBriefing = (Get-Date).ToString('yyyy-MM-dd'); Save-State }
         else { $script:BriefingRetry = (Get-Date).AddMinutes(5) }   # Jira or the network not ready yet
     }
+}
+
+# ---------------------------------------------------------------- Your progress (added 2026-12-17, 1.3.0)
+# Week to date and month to date, each next to the same stretch of the period before; < and > step back through
+# past weeks and months (a past period is compared with the whole period before it).
+#   Tickets created    you reported them              Tickets assigned  assigned to you (or created already yours)
+#   Tickets resolved   resolved while assigned to you  Documentation     tickets matching DocumentationJql + Confluence pages you created
+#   On time            resolved on or before the due date (of those with one)    Avg. days to resolve: created to resolved
+#   Focus time         from focus-log.csv              Right now: open tickets, overdue, the oldest three
+# Jira and Confluence are asked in the background (a separate PowerShell runspace), so cards keep working.
+$Up = [string][char]0x2191; $Down = [string][char]0x2193; $Prev = [string][char]0x2039; $Next = [string][char]0x203A; $EnDash = [string][char]0x2013
+$script:Progress = $null
+
+# Kind 'week' (Monday to Sunday) or 'month'; Offset 0 = the current one, -1 = the one before, ...
+function Get-PeriodRange([string]$Kind, [int]$Offset) {
+    $now = Get-Date
+    if ($Kind -eq 'week') {
+        $monday = $now.Date.AddDays(- (([int]$now.DayOfWeek + 6) % 7))
+        $start = $monday.AddDays(7 * $Offset); $full = $start.AddDays(7)
+        $label = switch ($Offset) { 0 { 'This week' } -1 { 'Last week' } default { "Week of $($start.ToString('MMM d'))" } }
+        $prevStart = $start.AddDays(-7); $prevWord = 'last week'; if ($Offset -lt 0) { $prevWord = 'the week before' }
+    }
+    else {
+        $first = New-Object DateTime $now.Year, $now.Month, 1
+        $start = $first.AddMonths($Offset); $full = $start.AddMonths(1)
+        $label = if ($Offset -eq 0) { "$($start.ToString('MMMM')) so far" } else { $start.ToString('MMMM yyyy') }
+        $prevStart = $start.AddMonths(-1); $prevWord = $prevStart.ToString('MMMM')
+    }
+    if ($Offset -eq 0) { $end = $now; $prevEnd = if ($Kind -eq 'week') { $now.AddDays(-7) } else { $now.AddMonths(-1) } }
+    else { $end = $full; $prevEnd = $start }
+    $lastDay = $end.AddSeconds(-1); $prevLast = $prevEnd.AddSeconds(-1)
+    $dates = "$($start.ToString('MMM d')) $EnDash $($lastDay.ToString('MMM d'))"
+    $prevDates = "$($prevStart.ToString('MMM d')) $EnDash $($prevLast.ToString('MMM d'))"
+    [pscustomobject]@{ Kind = $Kind; Offset = $Offset; Start = $start; End = $end; Label = $label; Dates = $dates; PrevStart = $prevStart; PrevEnd = $prevEnd; PrevWord = $prevWord; PrevDates = $prevDates; IsCurrent = ($Offset -eq 0) }
+}
+
+function Get-RangeKey([datetime]$a, [datetime]$b) { "$($a.ToString('yyyy-MM-dd HH:mm'))|$($b.ToString('yyyy-MM-dd HH:mm'))" }
+
+# the searches for one stretch of time; Id = range key + measure
+function Get-ProgressJobs([datetime]$a, [datetime]$b) {
+    $rk = Get-RangeKey $a $b
+    $j = "`"$($a.ToString('yyyy/MM/dd HH:mm'))`""; $k = "`"$($b.ToString('yyyy/MM/dd HH:mm'))`""
+    $doc = [string]$script:S.DocumentationJql; if (-not $doc) { $doc = 'summary ~ "documentation"' }
+    @(
+        @{ Id = "$rk|created"; Kind = 'jql'; Fields = @('created'); Query = "reporter = currentUser() AND created >= $j AND created < $k" }
+        @{ Id = "$rk|assigned"; Kind = 'jql'; Fields = @('created'); Query = "(assignee CHANGED TO currentUser() DURING ($j, $k)) OR (assignee = currentUser() AND created >= $j AND created < $k)" }
+        @{ Id = "$rk|resolved"; Kind = 'jql'; Fields = @('created', 'resolutiondate', 'duedate'); Query = "assignee = currentUser() AND resolved >= $j AND resolved < $k" }
+        @{ Id = "$rk|doccreated"; Kind = 'jql'; Fields = @('created'); Query = "reporter = currentUser() AND ($doc) AND created >= $j AND created < $k" }
+        @{ Id = "$rk|docdone"; Kind = 'jql'; Fields = @('created'); Query = "assignee = currentUser() AND ($doc) AND resolved >= $j AND resolved < $k" }
+        @{ Id = "$rk|pages"; Kind = 'cql'; Query = "type = page AND creator = currentUser() AND created >= $j AND created < $k" }
+    )
+}
+
+# runs in the background runspace: Jira searches (counted, with the fields asked for) and Confluence searches (counted)
+$ProgressFetchScript = {
+    param($Site, $Headers, $Jobs)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $out = @{}
+    foreach ($j in $Jobs) {
+        try {
+            if ($j.Kind -eq 'cql') {
+                $u = "https://$Site/wiki/rest/api/search?limit=1&cql=" + [uri]::EscapeDataString($j.Query)
+                $r = Invoke-RestMethod -Uri $u -Headers $Headers -TimeoutSec 30
+                $out[$j.Id] = @{ Count = [int]$r.totalSize; Issues = @() }
+            }
+            else {
+                $issues = @(); $next = $null
+                do {
+                    $body = @{ jql = $j.Query; fields = @($j.Fields); maxResults = 100 }
+                    if ($next) { $body.nextPageToken = $next }
+                    $r = Invoke-RestMethod -Method Post -Uri "https://$Site/rest/api/3/search/jql" -Headers $Headers -ContentType 'application/json' -Body (ConvertTo-Json $body -Depth 4) -TimeoutSec 30
+                    $issues += @($r.issues | Where-Object { $_ })
+                    $next = $r.nextPageToken
+                } while ($next -and -not $r.isLast -and $issues.Count -lt 2000)
+                $out[$j.Id] = @{ Count = $issues.Count; Issues = $issues }
+            }
+        }
+        catch {
+            $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+            $out[$j.Id] = @{ Count = $null; Issues = @(); Error = "$code $($_.Exception.Message)" }
+        }
+    }
+    $out
+}
+
+function Get-ProgressNeeded {
+    $p = $script:Progress
+    $jobs = @()
+    foreach ($r in @($p.Week, $p.Month)) {
+        foreach ($pair in @(@($r.Start, $r.End), @($r.PrevStart, $r.PrevEnd))) {
+            $rk = Get-RangeKey $pair[0] $pair[1]
+            if (-not $p.Results.ContainsKey("$rk|created") -and -not $p.Asked.ContainsKey($rk)) { $jobs += Get-ProgressJobs $pair[0] $pair[1] }
+        }
+    }
+    if (-not $p.Results.ContainsKey('open|open') -and -not $p.Asked.ContainsKey('open')) {
+        $jobs += @{ Id = 'open|open'; Kind = 'jql'; Fields = @('summary', 'created', 'duedate', 'status'); Query = 'assignee = currentUser() AND statusCategory != Done ORDER BY created ASC' }
+    }
+    $jobs   # Request-ProgressData marks them as asked once they are on their way
+}
+
+# starts the background searches for whatever the window shows and isn't known yet; -Wait does them here (tests)
+function Request-ProgressData([switch]$Wait) {
+    $p = $script:Progress
+    if ($p.Job) { return }   # one at a time; the tick asks again when it is done
+    $jobs = @(Get-ProgressNeeded)
+    if (-not $jobs.Count) { return }
+    $h = Get-JiraHeaders
+    if (-not $h) { $p.Error = 'Not signed in to Jira'; return }
+    $p.Error = ''
+    foreach ($j in $jobs) { $p.Asked[($j.Id -replace '\|[^|]+$', '')] = $true }   # "<range>|created" -> "<range>", "open|open" -> "open"
+    if ($Wait) { $res = & $ProgressFetchScript $script:S.JiraSite $h $jobs; foreach ($k in $res.Keys) { $p.Results[$k] = $res[$k] }; return }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($ProgressFetchScript).AddArgument([string]$script:S.JiraSite).AddArgument($h).AddArgument($jobs)
+    $p.Job = @{ PS = $ps; Async = $ps.BeginInvoke() }
+}
+
+# every second (from the card tick): collects finished searches and redraws the window
+function Invoke-ProgressTick {
+    $p = $script:Progress
+    if (-not $p -or -not $p.Job) { return }
+    if (-not $p.Job.Async.IsCompleted) { return }
+    try {
+        $res = $p.Job.PS.EndInvoke($p.Job.Async)
+        foreach ($r in $res) { foreach ($k in $r.Keys) { $p.Results[$k] = $r[$k] } }
+    }
+    catch { $p.Error = $_.Exception.Message; Write-Log "Progress search failed: $($_.Exception.Message)" }
+    finally { $p.Job.PS.Dispose(); $p.Job = $null }
+    if (Test-ProgressOpen) { Update-ProgressWindow; Request-ProgressData }
+}
+
+function Get-FocusMinutes([datetime]$a, [datetime]$b) {
+    $m = 0; $n = 0
+    if (Test-Path $FocusLogPath) {
+        foreach ($r in @(Import-Csv $FocusLogPath)) {
+            $t = [datetime]::MinValue
+            if ([datetime]::TryParse($r.Start, [ref]$t) -and $t -ge $a -and $t -lt $b) { $m += [int]$r.Minutes; $n++ }
+        }
+    }
+    @{ Minutes = $m; Sessions = $n }
+}
+
+# the numbers for one stretch of time, from the search results ($null while still loading)
+function Get-ProgressStats([datetime]$a, [datetime]$b) {
+    $R = $script:Progress.Results; $rk = Get-RangeKey $a $b
+    if (-not $R.ContainsKey("$rk|created")) { return $null }
+    $res = @($R["$rk|resolved"].Issues)
+    $withDue = @($res | Where-Object { $_.fields.duedate -and $_.fields.resolutiondate })
+    $onTime = @($withDue | Where-Object { (ConvertFrom-JiraTime $_.fields.resolutiondate).Date -le ([datetime]$_.fields.duedate).Date })
+    $days = @($res | Where-Object { $_.fields.resolutiondate -and $_.fields.created } | ForEach-Object { ((ConvertFrom-JiraTime $_.fields.resolutiondate) - (ConvertFrom-JiraTime $_.fields.created)).TotalDays })
+    $byDay = @{}
+    foreach ($i in $res) { if ($i.fields.resolutiondate) { $d = (ConvertFrom-JiraTime $i.fields.resolutiondate).Date; $byDay[$d] = 1 + [int]$byDay[$d] } }
+    $pages = $R["$rk|pages"].Count; $docT = $R["$rk|doccreated"].Count
+    $focus = Get-FocusMinutes $a $b
+    [pscustomobject]@{
+        Created = $R["$rk|created"].Count; Assigned = $R["$rk|assigned"].Count; Resolved = $R["$rk|resolved"].Count
+        DocTickets = $docT; Pages = $pages; DocsCreated = $(if ($null -ne $docT) { [int]$docT + [int]$pages } else { $null }); DocsDone = $R["$rk|docdone"].Count
+        OnTimeOf = $withDue.Count; OnTime = $onTime.Count; OnTimePct = $(if ($withDue.Count) { [int][Math]::Round(100.0 * $onTime.Count / $withDue.Count) } else { $null })
+        AvgDays = $(if ($days.Count) { [Math]::Round(($days | Measure-Object -Average).Average, 1) } else { $null })
+        ByDay = $byDay; FocusMinutes = $focus.Minutes; FocusSessions = $focus.Sessions
+        PagesError = [bool]$R["$rk|pages"].Error
+    }
+}
+
+function Format-Minutes([int]$m) { if ($m -lt 60) { "${m}m" } else { '{0}h {1:00}m' -f [Math]::Floor($m / 60), ($m % 60) } }
+
+function Test-ProgressOpen { [bool]($script:ProgressForm -and -not $script:ProgressForm.IsDisposed) }
+
+function Show-ProgressWindow {
+    if (Test-ProgressOpen) { $script:ProgressForm.Activate(); return }
+    if (-not (Test-JiraToken)) { Show-SignInWindow 'Your progress needs your Jira sign-in.'; return }
+    if (-not $script:Progress) { $script:Progress = @{ Results = @{}; Asked = @{}; Job = $null; Error = '' } }
+    $p = $script:Progress
+    $p.Week = Get-PeriodRange 'week' 0; $p.Month = Get-PeriodRange 'month' 0
+    # "to date" ranges end now, so they are new searches each time; open tickets are asked again too
+    $p.Results.Remove('open|open'); $p.Asked.Remove('open')
+    $W = 660
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true
+    $f.Text = "$AppName - your progress"; $f.BackColor = $script:P.Back; $f.Width = $W; $f.Height = 300; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $f.add_KeyDown({ param($sender, $evt) if ($evt.KeyCode -eq 'Escape') { $sender.Close() } })
+    $script:ProgressForm = $f
+    Update-ProgressWindow
+    $f.Show(); $f.Activate()
+    Request-ProgressData
+}
+
+# step a column back (-1) or forward (+1)
+function Move-ProgressPeriod([string]$Kind, [int]$By) {
+    $p = $script:Progress
+    if ($Kind -eq 'week') { $o = [Math]::Min(0, $p.Week.Offset + $By); $p.Week = Get-PeriodRange 'week' $o }
+    else { $o = [Math]::Min(0, $p.Month.Offset + $By); $p.Month = Get-PeriodRange 'month' $o }
+    Update-ProgressWindow
+    Request-ProgressData
+}
+
+# draws the whole window from what is known so far ("..." where a number is still loading)
+function Update-ProgressWindow {
+    if (-not (Test-ProgressOpen)) { return }
+    $f = $script:ProgressForm; $p = $script:Progress; $W = $f.Width
+    $f.SuspendLayout()
+    foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
+    $green = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(48, 209, 88) } else { [Drawing.Color]::FromArgb(36, 138, 61) }
+    $red = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(255, 105, 97) } else { [Drawing.Color]::FromArgb(215, 0, 21) }
+
+    $title = New-CardLabel 'Your progress' (Get-UiFont Semibold 13) ($script:P.Title); $title.SetBounds(24, 16, 300, 30)
+    $subText = if ($p.Error) { "Couldn't load everything: $($p.Error)" } elseif ($p.Job) { 'Loading from Jira and Confluence...' } else { "Updated $((Get-Date).ToString('h:mm tt')) $Dot click a number to see those tickets in Jira" }
+    $sub = New-CardLabel $subText (Get-UiFont Text 9) ($script:P.Muted); $sub.SetBounds(25, 46, $W - 60, 18)
+    $close = New-CloseCircle { $this.FindForm().Close() }; $close.SetBounds($W - 34, 12, 20, 20); $close.Visible = $true
+    Register-WindowDrag $f @($title, $sub)
+    $f.Controls.AddRange(@($close, $title, $sub))
+
+    # column headers: < label > and the dates
+    $colX = @{ week = 250; month = 456 }; $colW = 190
+    $ranges = @{ week = $p.Week; month = $p.Month }
+    $y = 78
+    foreach ($kind in 'week', 'month') {
+        $r = $ranges[$kind]; $x = $colX[$kind]
+        $back = New-PillButton $Prev $script:P.Pill $script:P.ButtonText (Get-UiFont Semibold 11) $x ($y + 4) 26 26
+        $back.Tag.Kind = $kind; $back.add_Click({ Move-ProgressPeriod $this.Tag.Kind -1 })
+        $lab = New-CardLabel $r.Label (Get-UiFont Semibold 10) ($script:P.Title); $lab.TextAlign = 'MiddleCenter'; $lab.SetBounds($x + 28, $y, $colW - 56, 20)
+        $dl = New-CardLabel $r.Dates (Get-UiFont Text 8.5) ($script:P.Muted); $dl.TextAlign = 'MiddleCenter'; $dl.SetBounds($x + 28, $y + 19, $colW - 56, 16)
+        # what the arrows below compare with, said once here so each change can stay short
+        $vs = New-CardLabel "changes vs $($r.PrevDates)" (Get-UiFont Text 8) ($script:P.Muted); $vs.TextAlign = 'MiddleCenter'; $vs.SetBounds($x, $y + 36, $colW, 15)
+        $f.Controls.AddRange(@($back, $lab, $dl, $vs))
+        if ($r.Offset -lt 0) {
+            $fwd = New-PillButton $Next $script:P.Pill $script:P.ButtonText (Get-UiFont Semibold 11) ($x + $colW - 26) ($y + 4) 26 26
+            $fwd.Tag.Kind = $kind; $fwd.add_Click({ Move-ProgressPeriod $this.Tag.Kind 1 })
+            $f.Controls.Add($fwd)
+        }
+    }
+    $y += 58
+    $line = New-Object Windows.Forms.Label; $line.BackColor = $script:P.Sep; $line.SetBounds(24, $y, $W - 48, 1); $f.Controls.Add($line)
+    $y += 10
+
+    $st = @{}; $pv = @{}
+    foreach ($kind in 'week', 'month') { $r = $ranges[$kind]; $st[$kind] = Get-ProgressStats $r.Start $r.End; $pv[$kind] = Get-ProgressStats $r.PrevStart $r.PrevEnd }
+    $doc = [string]$script:S.DocumentationJql; if (-not $doc) { $doc = 'summary ~ "documentation"' }
+    # name, hint, value from stats, how to show it, which way is good (1 up, -1 down, 0 neither), Jira search for a click
+    $rows = @(
+        @{ Name = 'Tickets created'; Hint = 'you reported'; Get = { param($s) $s.Created }; Good = 0; Jql = { param($j, $k) "reporter = currentUser() AND created >= $j AND created < $k" } }
+        @{ Name = 'Tickets assigned'; Hint = 'to you'; Get = { param($s) $s.Assigned }; Good = 0; Jql = { param($j, $k) "(assignee CHANGED TO currentUser() DURING ($j, $k)) OR (assignee = currentUser() AND created >= $j AND created < $k)" } }
+        @{ Name = 'Tickets resolved'; Hint = 'by you'; Get = { param($s) $s.Resolved }; Good = 1; Jql = { param($j, $k) "assignee = currentUser() AND resolved >= $j AND resolved < $k" } }
+        @{ Name = 'Documentation created'; Hint = 'tickets you opened + Confluence pages'; Get = { param($s) $s.DocsCreated }; Good = 1; Sub = { param($s) "$($s.DocTickets) ticket$(if ($s.DocTickets -ne 1) { 's' }) $Dot $(if ($s.PagesError) { 'pages n/a' } else { "$($s.Pages) page$(if ($s.Pages -ne 1) { 's' })" })" }; Jql = { param($j, $k) "reporter = currentUser() AND ($doc) AND created >= $j AND created < $k" } }
+        @{ Name = 'Documentation completed'; Hint = 'documentation tickets resolved'; Get = { param($s) $s.DocsDone }; Good = 1; Jql = { param($j, $k) "assignee = currentUser() AND ($doc) AND resolved >= $j AND resolved < $k" } }
+        @{ Name = 'On time'; Hint = 'resolved by the due date'; Get = { param($s) $s.OnTimePct }; Fmt = { param($v) "$v%" }; Good = 1; Sub = { param($s) if ($s.OnTimeOf) { "$($s.OnTime) of $($s.OnTimeOf) with a due date" } else { 'no due dates' } } }
+        @{ Name = 'Avg. days to resolve'; Hint = 'created to resolved'; Get = { param($s) $s.AvgDays }; Good = -1 }
+        @{ Name = 'Focus time'; Hint = 'Focus mode sessions'; Get = { param($s) $s.FocusMinutes }; Fmt = { param($v) Format-Minutes $v }; Good = 1; Sub = { param($s) "$($s.FocusSessions) session$(if ($s.FocusSessions -ne 1) { 's' })" } }
+    )
+    foreach ($row in $rows) {
+        $nl = New-CardLabel $row.Name (Get-UiFont Semibold 9.5) ($script:P.Text); $nl.SetBounds(24, $y + 4, 220, 20)
+        $hl = New-CardLabel $row.Hint (Get-UiFont Text 8.5) ($script:P.Muted); $hl.SetBounds(24, $y + 24, 220, 16)
+        $f.Controls.AddRange(@($nl, $hl))
+        foreach ($kind in 'week', 'month') {
+            $x = $colX[$kind]; $s = $st[$kind]; $ps = $pv[$kind]; $r = $ranges[$kind]
+            $v = if ($s) { & $row.Get $s } else { $null }
+            $txt = if (-not $s) { '...' } elseif ($null -eq $v) { $EnDash } elseif ($row.Fmt) { & $row.Fmt $v } else { "$v" }
+            $vl = New-CardLabel $txt (Get-UiFont Semibold 15) ($script:P.Title); $vl.SetBounds($x + 8, $y, 80, 28)
+            $f.Controls.Add($vl)
+            if ($s -and $row.Jql) {
+                $q = & $row.Jql "`"$($r.Start.ToString('yyyy/MM/dd HH:mm'))`"" "`"$($r.End.ToString('yyyy/MM/dd HH:mm'))`""
+                $vl.Cursor = 'Hand'; $vl.Tag = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($q)
+                $vl.add_Click({ Open-Url $this.Tag })
+            }
+            # the change from the period before, green when it went the good way, red when not
+            $pvv = if ($ps) { & $row.Get $ps } else { $null }
+            $dText = ''; $dColor = $script:P.Muted
+            if ($s -and $ps -and $null -ne $v -and $null -ne $pvv) {
+                $d = [double]$v - [double]$pvv
+                if ($d -eq 0) { $dText = 'same' }
+                else {
+                    $mag = switch ($row.Name) {
+                        'Focus time' { Format-Minutes ([Math]::Abs($d)) }
+                        'On time' { "$([Math]::Abs($d)) pts" }
+                        default { "$([Math]::Abs([Math]::Round($d, 1)))" }
+                    }
+                    $dText = "$(if ($d -gt 0) { $Up } else { $Down }) $mag"
+                    if ($row.Good -ne 0) { $dColor = if ([Math]::Sign($d) -eq $row.Good) { $green } else { $red } }
+                }
+            }
+            elseif ($s -and -not $ps) { $dText = '...' }
+            $sub2 = if ($s -and $row.Sub) { & $row.Sub $s } else { '' }
+            $dl = New-CardLabel $dText (Get-UiFont Text 8.5) $dColor; $dl.SetBounds($x + 90, $y + 7, $colW - 90, 16)
+            $f.Controls.Add($dl)
+            if ($sub2) { $sl = New-CardLabel $sub2 (Get-UiFont Text 8.5) ($script:P.Muted); $sl.SetBounds($x + 8, $y + 27, $colW - 8, 16); $f.Controls.Add($sl) }
+        }
+        $y += 48
+    }
+
+    # resolved each day of the week shown in the left column
+    $line2 = New-Object Windows.Forms.Label; $line2.BackColor = $script:P.Sep; $line2.SetBounds(24, $y + 2, $W - 48, 1); $f.Controls.Add($line2)
+    $y += 14
+    $ch = New-CardLabel "Resolved each day $Dot $($p.Week.Label.ToLower())" (Get-UiFont Semibold 10) ($script:P.Title); $ch.SetBounds(24, $y, 300, 20); $f.Controls.Add($ch)
+    $y += 26
+    $chart = New-Object Windows.Forms.Panel; $chart.SetBounds(24, $y, 290, 96); $chart.BackColor = $script:P.Back
+    $chart.Tag = @{ Stats = $st.week; Start = $p.Week.Start; Accent = $script:P.Accent; Muted = $script:P.Muted; Faint = $script:P.Sep; Text = $script:P.Text }
+    $chart.add_Paint({ param($sender, $evt)
+            $t = $sender.Tag; $g = $evt.Graphics; $g.SmoothingMode = 'AntiAlias'
+            $font = Get-UiFont Text 8; $bw = 26; $gapX = 14; $base = 74
+            $vals = @(for ($i = 0; $i -lt 7; $i++) { if ($t.Stats) { [int]$t.Stats.ByDay[$t.Start.AddDays($i)] } else { 0 } })
+            $max = [Math]::Max(1, ($vals | Measure-Object -Maximum).Maximum)
+            for ($i = 0; $i -lt 7; $i++) {
+                $x = 4 + $i * ($bw + $gapX); $h = [int](56 * $vals[$i] / $max)
+                if ($vals[$i] -gt 0) {
+                    # a rounded bar standing on the baseline
+                    $hh = [Math]::Max(6, $h); $path = Get-RoundPath $bw $hh 3
+                    $mx = New-Object Drawing.Drawing2D.Matrix; $mx.Translate($x, $base - $hh); $path.Transform($mx)
+                    $g.FillPath((New-Object Drawing.SolidBrush $t.Accent), $path)
+                }
+                $day = $t.Start.AddDays($i).ToString('ddd').Substring(0, 2)
+                [Windows.Forms.TextRenderer]::DrawText($g, $day, $font, (New-Object Drawing.Rectangle ($x - 6), ($base + 4), ($bw + 12), 16), $t.Muted, [Windows.Forms.TextFormatFlags]'HorizontalCenter')
+                if ($vals[$i] -gt 0) { [Windows.Forms.TextRenderer]::DrawText($g, "$($vals[$i])", $font, (New-Object Drawing.Rectangle ($x - 6), ($base - [Math]::Max(6, $h) - 16), ($bw + 12), 14), $t.Text, [Windows.Forms.TextFormatFlags]'HorizontalCenter') }
+            }
+            $g.DrawLine((New-Object Drawing.Pen $t.Faint), 0, $base, $sender.Width, $base) })
+    $f.Controls.Add($chart)
+
+    # right now: open tickets and the oldest three
+    $open = $p.Results['open|open']
+    $rx = 340
+    $rn = New-CardLabel 'Right now' (Get-UiFont Semibold 10) ($script:P.Title); $rn.SetBounds($rx, $y - 26, 200, 20); $f.Controls.Add($rn)
+    if ($open -and $null -ne $open.Count) {
+        $today = (Get-Date).Date
+        $overdue = @($open.Issues | Where-Object { $_.fields.duedate -and ([datetime]$_.fields.duedate).Date -lt $today }).Count
+        $ol = New-CardLabel "$($open.Count) open" (Get-UiFont Semibold 15) ($script:P.Title); $ol.SetBounds($rx, $y - 4, 110, 28)
+        $ol.Cursor = 'Hand'; $ol.Tag = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString('assignee = currentUser() AND statusCategory != Done ORDER BY duedate ASC')
+        $ol.add_Click({ Open-Url $this.Tag })
+        $od = New-CardLabel $(if ($overdue) { "$overdue overdue" } else { 'none overdue' }) (Get-UiFont Text 9) $(if ($overdue) { $red } else { $green }); $od.SetBounds($rx + 112, $y + 3, 160, 18)
+        $f.Controls.AddRange(@($ol, $od))
+        $oy = $y + 30
+        $old = New-CardLabel 'Oldest open:' (Get-UiFont Text 8.5) ($script:P.Muted); $old.SetBounds($rx, $oy, 200, 16); $f.Controls.Add($old); $oy += 17
+        foreach ($i in @($open.Issues | Select-Object -First 3)) {
+            $age = [int]((Get-Date) - (ConvertFrom-JiraTime $i.fields.created)).TotalDays
+            $t = Get-FitText "$($i.key) $Dot $($i.fields.summary)" (Get-UiFont Text 9) ($W - $rx - 24 - 70)
+            $il = New-CardLabel $t (Get-UiFont Text 9) ($script:P.Link); $il.SetBounds($rx, $oy, $W - $rx - 24 - 66, 17); $il.Cursor = 'Hand'
+            $il.Tag = "https://$($script:S.JiraSite)/browse/$($i.key)"; $il.add_Click({ Open-Url $this.Tag })
+            $al = New-CardLabel "$age days" (Get-UiFont Text 8.5) ($script:P.Muted); $al.TextAlign = 'MiddleRight'; $al.SetBounds($W - 24 - 64, $oy, 64, 17)
+            $f.Controls.AddRange(@($il, $al)); $oy += 18
+        }
+    }
+    else {
+        $ol = New-CardLabel '...' (Get-UiFont Semibold 15) ($script:P.Title); $ol.SetBounds($rx, $y - 4, 110, 28); $f.Controls.Add($ol)
+    }
+    $y += 104
+
+    # footer
+    $ref = New-PillButton 'Refresh' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 96) $y 96 30
+    $ref.add_Click({ $script:Progress.Results.Clear(); $script:Progress.Asked.Clear(); $script:Progress.Error = ''; Update-ProgressWindow; Request-ProgressData })
+    $note = New-CardLabel "Weeks run Monday to Sunday. The current week and month are compared with the same days of the one before." (Get-UiFont Text 8.5) ($script:P.Muted)
+    $note.SetBounds(24, $y, $W - 48 - 110, 32)
+    $f.Controls.AddRange(@($ref, $note))
+    $f.Height = $y + 30 + 20
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $f.ResumeLayout()
+    $f.Invalidate()
 }
 
 # ---------------------------------------------------------------- windows
@@ -1998,13 +2784,14 @@ function Invoke-Check {
         Show-SignInWindow "Jira didn't accept your saved token. It may have expired: make a new one and paste it here."
     }
     if ($script:Tray) {
-        $p = if ($script:Paused) { 'Paused' } else { $script:Status }
+        # $p = if ($script:Paused) { 'Paused' } else { $script:Status }   # before 2026-12-17
+        $p = if ($script:Paused) { 'Paused' } elseif ($script:Focus) { "Focus until $($script:Focus.Until.ToString('h:mm tt'))" } else { $script:Status }
         $tip = "$AppName`n$p $Dot $($script:Tickets.Count) tickets`nLast check {0:HH:mm:ss}" -f (Get-Date)
         $script:Tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
     }
     if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
     # 2026-12-17: look for a new version a minute after start, then every few hours (not while a window is being filled in)
-    if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen)) {
+    if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen) -and -not (Test-FocusActive) -and -not (Test-NextStepOpen)) {
         $script:NextUpdateCheck = (Get-Date).AddHours([Math]::Max(1, [double]$script:S.UpdateCheckHours))
         Invoke-UpdateCheck
     }
@@ -2109,9 +2896,30 @@ $script:Tray.add_MouseDoubleClick({ Show-RecentWindow })
 $menu = New-Object Windows.Forms.ContextMenuStrip
 $miRecent = $menu.Items.Add('Recent updates...', $null, { Show-RecentWindow }); $miRecent.Font = New-Object Drawing.Font($miRecent.Font, [Drawing.FontStyle]::Bold)
 [void]$menu.Items.Add("Today's briefing...", $null, { [void](Show-Briefing -Manual) })
+[void]$menu.Items.Add('Your progress...', $null, { Show-ProgressWindow })   # 1.3.0
 [void]$menu.Items.Add('Your tickets...', $null, { Show-TicketsWindow })
 [void]$menu.Items.Add('Check now', $null, { Invoke-Check })
 [void]$menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards })
+[void]$menu.Items.Add('-')
+# 2026-12-17: Focus mode and the reminders you set with Later
+$miFocus = New-Object Windows.Forms.ToolStripMenuItem 'Focus'
+foreach ($mins in 25, 45, 90) { $it = $miFocus.DropDownItems.Add("$mins minutes", $null, { Start-Focus $this.Tag }); $it.Tag = $mins }
+[void]$miFocus.DropDownItems.Add('-')
+$miFocusEnd = $miFocus.DropDownItems.Add('End focus now', $null, { Stop-Focus })
+$miFocus.add_DropDownOpening({ $miFocusEnd.Enabled = [bool]$script:Focus; $this.Text = 'Focus' })
+[void]$menu.Items.Add($miFocus)
+$miRem = New-Object Windows.Forms.ToolStripMenuItem 'Reminders'
+[void]$miRem.DropDownItems.Add('(none)')
+$miRem.add_DropDownOpening({
+        $this.DropDownItems.Clear()
+        if (-not $script:Snoozed.Count) { $none = $this.DropDownItems.Add('No reminders set (use Later on a card)'); $none.Enabled = $false; return }
+        foreach ($k in @($script:Snoozed.Keys | Sort-Object { $script:Snoozed[$_].Until })) {
+            $s = $script:Snoozed[$k]; $sum = [string]@($s.Events)[-1].Summary
+            if ($sum.Length -gt 40) { $sum = $sum.Substring(0, 39) + $Ellipsis }
+            $when = if ($s.Until.Date -eq (Get-Date).Date) { $s.Until.ToString('h:mm tt') } else { $s.Until.ToString('ddd h:mm tt') }
+            $it = $this.DropDownItems.Add("$when $Dot $k $Dot $sum (show now)", $null, { Resume-Card $this.Tag -Quiet }); $it.Tag = $k
+        } })
+[void]$menu.Items.Add($miRem)
 [void]$menu.Items.Add('-')
 $miPause = $menu.Items.Add('Pause notifications', $null, {
         $script:Paused = -not $script:Paused
@@ -2147,7 +2955,12 @@ if ($script:CardsAvailable) {
     $script:CardTimer = New-Object Windows.Forms.Timer
     $script:CardTimer.Interval = 1000
     $script:CardTimer.add_Tick({ Invoke-CardTick })
+    # 2026-12-17: next steps, reminders and a focus session that was running when the app stopped, before the cards come back
+    Get-Notes
+    Restore-Snoozed
+    Restore-Focus; Update-FocusBar
     Restore-Cards          # cards you had not closed before the app stopped
+    Update-CardStack
 }
 else { Write-Log 'Notification cards are unavailable; using Windows notifications' }
 

@@ -43,13 +43,28 @@ Monday to Friday at 8:00 AM you get a list of all your open tickets. If your PC 
 - **Waiting on you:** the newest comment is from someone else, so the next move is probably yours.
 - Open it any time with **Today's briefing…** in the tray menu.
 
+## Staying on track
+- **Later:** on any card, puts it away and brings it back when you choose: in 30 minutes, 1 or 2 hours, this afternoon, or the next workday at 9 AM. If someone updates that ticket in the meantime, it comes back right away. Tray icon > **Reminders** lists what's waiting.
+- **Focus:** tray icon > **Focus** > 25, 45 or 90 minutes. Cards step aside and new updates wait until the time is up, except urgent ones: @mentions, tickets newly assigned to you, top priority, or due today. A bar in the corner shows the time left. When it's done, everything that waited shows at once.
+- **Next step:** click **+ Add a next step** on a card (or **+ Next step** in the morning briefing) and write the next small thing to do on that ticket. It shows on the ticket's cards and in the briefing, so you can pick up where you left off.
+
+## Your progress
+Tray icon > **Your progress…** shows this week and this month next to the same days of the week or month before:
+- tickets you created, were assigned and resolved
+- documentation created (documentation tickets you opened, plus Confluence pages you created) and completed (documentation tickets you resolved)
+- how many you resolved on time, the average days to resolve, and your Focus time
+- a small chart of what you resolved each day, how many tickets are open now and the oldest three
+
+Use **‹** and **›** to look at past weeks and months. Click a number to see those tickets in Jira. "Documentation" means tickets with "documentation" in the title; to change that, edit `DocumentationJql` with **Edit the settings file…** in Settings.
+
 ## Tray icon menu
 Right-click the envelope icon:
 - **Recent updates…:** everything you were notified about, with the comment text.
 - **Check for updates:** new versions of the app install by themselves (it checks every few hours), and the app restarts on its own. Your settings, token and cards stay. This checks right away. You can turn automatic updates off in **Settings…**.
-- **Today's briefing…**
+- **Today's briefing…**, **Your progress…**
 - **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
-- **Check now**, **Dismiss all notifications**, **Pause notifications**.
+- **Check now**, **Dismiss all notifications**.
+- **Focus**, **Reminders** (see above), **Pause notifications**.
 - **Theme:** Light, Dark or Match Windows.
 - **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, the theme and updates. Changes apply when you click **Save**, except **Card solidity**: the cards change as you drag it (a sample card shows if none are open). **Edit the settings file…** at the bottom opens the raw file for anything else.
 - **Open Jira**, **Exit**.
