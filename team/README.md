@@ -46,11 +46,12 @@ Monday to Friday at 8:00 AM you get a list of all your open tickets. If your PC 
 ## Tray icon menu
 Right-click the envelope icon:
 - **Recent updates…:** everything you were notified about, with the comment text.
+- **Check for updates:** new versions of the app install by themselves (it checks every few hours), and the app restarts on its own. Your settings, token and cards stay. This checks right away. You can turn automatic updates off in **Settings…**.
 - **Today's briefing…**
 - **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
 - **Check now**, **Dismiss all notifications**, **Pause notifications**.
 - **Theme:** Light, Dark or Match Windows.
-- **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, and the theme. Changes apply when you click **Save**. **Edit the settings file…** at the bottom opens the raw file for anything else.
+- **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, the theme and updates. Changes apply when you click **Save**, except **Card solidity**: the cards change as you drag it (a sample card shows if none are open). **Edit the settings file…** at the bottom opens the raw file for anything else.
 - **Open Jira**, **Exit**.
 
 To see a sample card, run:

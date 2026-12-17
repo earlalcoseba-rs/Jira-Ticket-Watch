@@ -100,6 +100,10 @@ $IconPngPath  = Join-Path $StateDir 'icon.png'
 $CardsPath    = Join-Path $StateDir 'cards.json'   # notification cards still open, shown again after a restart
 $InboxDir     = Join-Path $StateDir 'inbox'        # -TestToast / -Once -OnlyKey drop cards here for the running app
 
+# 2026-12-17: the version, for updates. Raise it for each release, and tag the commit to match (v1.1.0 for '1.1.0');
+# installed copies pick up the highest vX.Y.Z tag on GitHub (see "updates" below).
+$AppVersion = '1.1.0'
+
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
 
@@ -154,6 +158,9 @@ $Defaults = [ordered]@{
     BriefingWeekdaysOnly          = $true     # Monday to Friday
     BriefingOpacity               = 0.97      # the briefing is a list to read, so almost solid
     BriefingJql                   = '(assignee = currentUser() OR reporter = currentUser()) AND statusCategory != Done'
+    AutoUpdate                    = $true     # 2026-12-17: install new versions from GitHub by itself, then restart
+    UpdateRepo                    = 'earlalcoseba-rs/Jira-Ticket-Watch'   # where new versions come from (GitHub tags vX.Y.Z)
+    UpdateCheckHours              = 6
 }
 
 function Get-Settings {
@@ -1609,8 +1616,10 @@ function Show-SettingsWindow {
     $ui.Opacity.Value = [Math]::Min(100, [Math]::Max(50, $op))
     $ui.OpacityText = New-CardLabel "$($ui.Opacity.Value)%" (Get-UiFont Text 9.5) ($script:P.Text)
     $ui.OpacityText.TextAlign = 'MiddleRight'; $ui.OpacityText.SetBounds(224 + $cw - 52, $y + 2, 52, 22); $f.Controls.Add($ui.OpacityText)
-    $ui.Opacity.add_ValueChanged({ $this.FindForm().Tag.OpacityText.Text = "$($this.Value)%" })
-    $y = Add-SettingsRow $f 'Card solidity' $ui.Opacity $y '100% is solid; lower shows what is behind the cards'
+    # $ui.Opacity.add_ValueChanged({ $this.FindForm().Tag.OpacityText.Text = "$($this.Value)%" })   # before 2026-12-17: took effect on Save only
+    # 2026-12-17: the cards change as you drag (a sample card shows if none are open); Cancel puts them back
+    $ui.Opacity.add_ValueChanged({ $this.FindForm().Tag.OpacityText.Text = "$($this.Value)%"; Set-CardOpacityPreview $this.Value })
+    $y = Add-SettingsRow $f 'Card solidity' $ui.Opacity $y 'Drag to see it on the cards; 100% is solid'
     $ui.Sound = New-SettingsCheck 'Play a sound when a card appears' ([bool]$S0.CardSound) $cw
     $y = Add-SettingsRow $f '' $ui.Sound $y ''
 
@@ -1636,6 +1645,15 @@ function Show-SettingsWindow {
     $ui.Theme = New-SettingsCombo @('Light', 'Dark', 'Match Windows') $themeIndex 160
     $y = Add-SettingsRow $f 'Theme' $ui.Theme $y ''
 
+    # Updates (2026-12-17)
+    $y = Add-SettingsHeading $f 'Updates' ($y + 6)
+    $ui.AutoUpdate = New-SettingsCheck 'Install updates automatically' ([bool]$S0.AutoUpdate) $cw
+    $y = Add-SettingsRow $f '' $ui.AutoUpdate $y 'The app restarts by itself to finish; open cards come back'
+    $check = New-PillButton 'Check for updates now' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 170 28
+    $check.add_Click({ $this.FindForm().Close(); Invoke-UpdateCheck -Manual })
+    $verHint = if (Test-DevCopy) { "Version $AppVersion (development copy, not updated)" } else { "You have version $AppVersion" }
+    $y = Add-SettingsRow $f 'Version' $check $y $verHint
+
     # footer: a line for problems, the raw file for everything else, Cancel and Save
     $ui.Error = New-CardLabel '' (Get-UiFont Text 9) ([Drawing.Color]::FromArgb(255, 69, 58)); $ui.Error.SetBounds(24, $y + 2, $W - 48, 20)
     $y += 28
@@ -1647,6 +1665,9 @@ function Show-SettingsWindow {
     $save.add_Click({ Save-SettingsWindow $this.FindForm() })
     $f.Controls.AddRange(@($ui.Error, $raw, $cancel, $save))
     $f.Height = $y + 30 + 22
+    # 2026-12-17: on a short screen (a laptop with scaling), the window fits the screen and scrolls
+    $maxH = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea.Height - 40
+    if ($f.Height -gt $maxH) { $f.AutoScroll = $true; $f.Height = $maxH }
 
     # Esc closes without saving; Enter saves (except while a list is open)
     $f.add_KeyDown({ param($sender, $evt)
@@ -1654,9 +1675,33 @@ function Show-SettingsWindow {
             elseif ($evt.KeyCode -eq 'Enter' -and -not ($sender.ActiveControl -is [Windows.Forms.ComboBox] -and $sender.ActiveControl.DroppedDown)) { $evt.SuppressKeyPress = $true; Save-SettingsWindow $sender } })
     $f.Tag = $ui
     $f.add_Shown({ $this.ActiveControl = $null })   # open with nothing selected, so no text is highlighted
+    $f.add_FormClosed({ Stop-CardOpacityPreview })    # saved or not: the cards go back to the saved solidity
     $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
     $script:SettingsForm = $f
     $f.Show(); $f.Activate()
+}
+
+# live card solidity while the slider moves (2026-12-17). With no cards open, a sample card shows so there is
+# something to look at; it goes away when Settings closes.
+function Set-CardOpacityPreview([int]$Percent) {
+    if (-not $script:IsMainApp -or -not $script:CardsAvailable -or -not $script:CardMap) { return }
+    $open = @($script:CardMap.Values | Where-Object { $_.Form -and -not $_.Form.IsDisposed -and $_.Form.Visible })
+    if (-not $open.Count -and -not $script:OpacityPreviewKey) {
+        $script:OpacityPreviewKey = 'PREVIEW'
+        Add-Cards @([pscustomobject]@{
+                Time = Get-Date; Key = 'PREVIEW'; Actor = $AppName; What = 'Preview of the card solidity'
+                Changes = @(); Comments = @([pscustomobject]@{ Author = $AppName; Internal = $false; Text = "Drag the Card solidity slider in Settings to see this card change.`nIt goes away when Settings closes." })
+                Summary = 'Sample card'; Reason = 'Preview'; Subject = ''; EntryId = ''; Url = ''
+            }) -Quiet
+    }
+    foreach ($c in @($script:CardMap.Values)) { if ($c.Form -and -not $c.Form.IsDisposed) { $c.Form.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $Percent / 100.0)) } }
+}
+
+function Stop-CardOpacityPreview {
+    if (-not $script:IsMainApp -or -not $script:CardMap) { return }
+    if ($script:OpacityPreviewKey) { Remove-Card $script:OpacityPreviewKey; $script:OpacityPreviewKey = $null }
+    $o = 0.85; try { $o = [double]$script:S.CardOpacity } catch { }
+    foreach ($c in @($script:CardMap.Values)) { if ($c.Form -and -not $c.Form.IsDisposed) { $c.Form.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $o)) } }
 }
 
 function Save-SettingsWindow($f) {
@@ -1677,6 +1722,7 @@ function Save-SettingsWindow($f) {
         BriefingTime                  = [string]$ui.Times[$ui.Time.SelectedIndex]
         BriefingWeekdaysOnly          = [bool]$ui.Weekdays.Checked
         Theme                         = @('light', 'dark', 'system')[$ui.Theme.SelectedIndex]
+        AutoUpdate                    = [bool]$ui.AutoUpdate.Checked
     }
     try {
         # only the settings on this form change; the rest of the file (sign-in, names, JQL) is kept as it is
@@ -1845,6 +1891,85 @@ function Connect-JiraFromWindow($f) {
     }
 }
 
+# ---------------------------------------------------------------- updates (added 2026-12-17)
+# New versions are the vX.Y.Z tags of the GitHub repo in UpdateRepo. When one is higher than $AppVersion, the app
+# downloads that tag's files, checks them (the main script parses and says the same version), hands them to
+# Update-App.ps1 and exits; Update-App waits for it to close, swaps the files (keeping a copy of the old ones,
+# put back if anything fails) and starts the app again. Settings, token, tickets and history are not touched:
+# they live in %LOCALAPPDATA%\JiraTicketWatch, not in the app folder.
+# A copy that is a git checkout (Earl's working folder) is never written over; it only reports what is on GitHub.
+function Test-DevCopy { Test-Path (Join-Path $AppDir '.git') }
+
+function Get-LatestVersion {
+    $repo = [string]$script:S.UpdateRepo
+    if ($repo -notmatch '^[\w.-]+/[\w.-]+$') { throw "UpdateRepo '$repo' isn't owner/name" }
+    $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/tags?per_page=100" -Headers @{ 'User-Agent' = 'JiraTicketWatch'; Accept = 'application/vnd.github+json' } -TimeoutSec 20
+    $best = $null
+    foreach ($t in @($tags)) {
+        if ($t.name -match '^v?(\d+\.\d+\.\d+)$') {
+            $v = [version]$Matches[1]
+            if (-not $best -or $v -gt $best.Version) { $best = [pscustomobject]@{ Version = $v; Tag = $t.name; ZipUrl = "https://codeload.github.com/$repo/zip/refs/tags/$($t.name)" } }
+        }
+    }
+    $best
+}
+
+function Show-TrayMessage([string]$Title, [string]$Text) {
+    if ($script:Tray) { $script:BalloonUrl = ''; $script:Tray.ShowBalloonTip(8000, $Title, $Text, 'Info') }
+}
+
+function Invoke-UpdateCheck([switch]$Manual) {
+    try { $latest = Get-LatestVersion }
+    catch {
+        Write-Log "Update check failed: $($_.Exception.Message)"
+        if ($Manual) { Show-TrayMessage "Couldn't check for updates" 'GitHub could not be reached. The app tries again later by itself.' }
+        return
+    }
+    if (-not $latest -or $latest.Version -le [version]$AppVersion) {
+        if ($Manual) { Show-TrayMessage "$AppName is up to date" "You have the latest version ($AppVersion)." }
+        return
+    }
+    if (Test-DevCopy) {
+        if ($Manual) { Show-TrayMessage "Version $($latest.Version) is on GitHub" "This is your development copy (version $AppVersion), so it isn't replaced. Pull or edit it in place." }
+        return
+    }
+    Install-AppUpdate $latest
+}
+
+function Install-AppUpdate($latest) {
+    $dir = Join-Path $StateDir 'update'
+    $zip = Join-Path $dir "$($latest.Tag).zip"
+    $out = Join-Path $dir $latest.Tag
+    try {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+        Invoke-WebRequest -Uri $latest.ZipUrl -OutFile $zip -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'JiraTicketWatch' }
+        Expand-Archive -Path $zip -DestinationPath $out -Force
+        Remove-Item $zip -Force
+        # the new main script: not in tests\, it parses, and it says the version the tag says
+        $main = Get-ChildItem $out -Recurse -Filter 'JiraTicketWatch.ps1' | Where-Object { $_.FullName -notmatch '\\tests\\' } | Select-Object -First 1
+        if (-not $main) { throw 'the download has no JiraTicketWatch.ps1' }
+        $src = $main.DirectoryName
+        $errs = $null; [void][Management.Automation.Language.Parser]::ParseFile($main.FullName, [ref]$null, [ref]$errs)
+        if ($errs.Count) { throw "the new JiraTicketWatch.ps1 has $($errs.Count) errors" }
+        if ((Get-Content -Raw $main.FullName) -notmatch ('\$AppVersion\s*=\s*''' + [regex]::Escape([string]$latest.Version) + '''')) { throw "the new JiraTicketWatch.ps1 isn't version $($latest.Version)" }
+        foreach ($need in 'JiraEvents.ps1', 'Update-App.ps1') { if (-not (Test-Path (Join-Path $src $need))) { throw "the download has no $need" } }
+        # the updater runs from outside the app folder, so it can replace every file in it
+        $runner = Join-Path $dir 'Update-App.ps1'
+        Copy-Item (Join-Path $src 'Update-App.ps1') $runner -Force
+    }
+    catch {
+        Write-Log "Update to $($latest.Version) not installed: $($_.Exception.Message)"
+        Show-TrayMessage "Couldn't install version $($latest.Version)" "You're still on $AppVersion. Details are in watcher.log."
+        return
+    }
+    Write-Log "Updating from $AppVersion to $($latest.Version)"
+    Show-TrayMessage "Updating to version $($latest.Version)" "$AppName restarts in a few seconds. Your cards and settings stay."
+    $a = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Source `"$src`" -Target `"$AppDir`" -WaitPid $PID -Version $($latest.Version) -StateDir `"$StateDir`""
+    Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList $a -WorkingDirectory $dir
+    Stop-App
+}
+
 # ---------------------------------------------------------------- the check loop
 function Invoke-Check {
     try {
@@ -1878,7 +2003,20 @@ function Invoke-Check {
         $script:Tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
     }
     if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
+    # 2026-12-17: look for a new version a minute after start, then every few hours (not while a window is being filled in)
+    if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen)) {
+        $script:NextUpdateCheck = (Get-Date).AddHours([Math]::Max(1, [double]$script:S.UpdateCheckHours))
+        Invoke-UpdateCheck
+    }
     [GC]::Collect()
+}
+
+# closes the tray app (Exit in the menu, and before an update)
+function Stop-App {
+    if ($script:Timer) { $script:Timer.Stop() }
+    if ($script:CardTimer) { $script:CardTimer.Stop() }
+    if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() }
+    [Windows.Forms.Application]::Exit()
 }
 
 # ================================================================ main
@@ -1991,12 +2129,14 @@ $miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checke
 [void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
 [void]$menu.Items.Add('Jira sign-in...', $null, { Show-SignInWindow })   # 2026-12-17
 [void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
+[void]$menu.Items.Add('Check for updates', $null, { Invoke-UpdateCheck -Manual })   # 2026-12-17
 [void]$menu.Items.Add('-')
-[void]$menu.Items.Add('Exit', $null, {
-        $script:Timer.Stop(); if ($script:CardTimer) { $script:CardTimer.Stop() }
-        $script:Tray.Visible = $false; $script:Tray.Dispose()
-        [Windows.Forms.Application]::Exit()
-    })
+# [void]$menu.Items.Add('Exit', $null, {   # before 2026-12-17; the same steps are now Stop-App, which updates use too
+#         $script:Timer.Stop(); if ($script:CardTimer) { $script:CardTimer.Stop() }
+#         $script:Tray.Visible = $false; $script:Tray.Dispose()
+#         [Windows.Forms.Application]::Exit()
+#     })
+[void]$menu.Items.Add('Exit', $null, { Stop-App })
 $script:Tray.ContextMenuStrip = $menu
 
 $script:Timer = New-Object Windows.Forms.Timer
@@ -2011,7 +2151,17 @@ if ($script:CardsAvailable) {
 }
 else { Write-Log 'Notification cards are unavailable; using Windows notifications' }
 
-Write-Log "Started; watching $($script:Tickets.Count) tickets"
+# Write-Log "Started; watching $($script:Tickets.Count) tickets"   # before 2026-12-17
+Write-Log "Started version $AppVersion; watching $($script:Tickets.Count) tickets"
+$script:NextUpdateCheck = (Get-Date).AddMinutes(1)
+# just updated (Update-App.ps1 leaves a note): say so
+$updated = Join-Path $StateDir 'update\updated.txt'
+if (Test-Path $updated) {
+    Remove-Item $updated -Force -ErrorAction SilentlyContinue
+    Show-TrayMessage "$AppName updated" "You're on version $AppVersion now."
+}
+# downloaded versions (update\v1.2.0 and so on) are no longer needed once the app runs
+Get-ChildItem (Join-Path $StateDir 'update') -Directory -Filter 'v*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 # 2026-12-17: not signed in yet (a new install): ask for the sign-in in a window, instead of a PowerShell prompt in Setup
 if (-not (Test-JiraToken)) { Show-SignInWindow "Welcome! Sign in once and $AppName will show your Jira updates as they happen." }
 Invoke-Check

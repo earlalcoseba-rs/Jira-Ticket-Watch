@@ -1,0 +1,45 @@
+<#
+  Jira Ticket Watch - installs a downloaded update (added 2026-12-17)
+  The app starts this (from %LOCALAPPDATA%\JiraTicketWatch\update) and then closes itself. This waits for it to close,
+  copies the new files into the app folder, and starts the app again. The old files are kept in update\previous
+  and put back if any copy fails, so a failed update leaves the old version running.
+  Settings, token, tickets and history are in %LOCALAPPDATA%\JiraTicketWatch and are not touched.
+#>
+param(
+    [Parameter(Mandatory)] [string]$Source,    # folder of the new JiraTicketWatch.ps1 (repo layout or the team zip's app\ folder)
+    [Parameter(Mandatory)] [string]$Target,    # the installed app folder
+    [int]$WaitPid,                             # the running app, which closes itself
+    [string]$Version,
+    [Parameter(Mandatory)] [string]$StateDir
+)
+$ErrorActionPreference = 'Stop'
+$log = Join-Path $StateDir 'watcher.log'
+function Write-UpdateLog([string]$m) { Add-Content -Path $log -Value ('{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $m) -Encoding UTF8 }
+
+# the files that make up the app; README comes from team\README.md (repo) or ..\README.md (team zip)
+$files = 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1'
+$readme = @((Join-Path $Source 'team\README.md'), (Join-Path (Split-Path $Source) 'README.md')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if ($WaitPid) { try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction Stop } catch { } }
+Start-Sleep -Milliseconds 500
+
+$backup = Join-Path $StateDir 'update\previous'
+$ok = $true
+try {
+    if (Test-Path $backup) { Remove-Item $backup -Recurse -Force }
+    New-Item -ItemType Directory -Force $backup | Out-Null
+    foreach ($f in @($files) + 'README.md') { $p = Join-Path $Target $f; if (Test-Path $p) { Copy-Item $p $backup -Force } }
+    foreach ($f in $files) { $p = Join-Path $Source $f; if (Test-Path $p) { Copy-Item $p $Target -Force } }
+    if ($readme) { Copy-Item $readme (Join-Path $Target 'README.md') -Force }
+    Set-Content -Path (Join-Path $StateDir 'update\updated.txt') -Value $Version -Encoding ASCII
+    Write-UpdateLog "Updated to $Version"
+}
+catch {
+    $ok = $false
+    Write-UpdateLog "Update to $Version failed ($($_.Exception.Message)); putting the previous version back"
+    Get-ChildItem $backup -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $Target -Force -ErrorAction SilentlyContinue }
+}
+
+# start the app again (the new version, or the old one if the copy failed)
+Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$(Join-Path $Target 'JiraTicketWatch.ps1')`"" -WorkingDirectory $Target
+# the downloaded copy (update\vX.Y.Z) is cleared by the app on its next start
