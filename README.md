@@ -15,7 +15,7 @@ A small tray app that checks Jira every 30 seconds and shows a notification card
 - **Light or dark:** tray icon > **Theme** > Light, Dark or Match Windows (or `Theme` in Settings: `light`, `dark`, `system`). Open cards and the briefing switch right away.
 
 ## Sharing it with the team
-- Share **`Team package\Jira Ticket Watch.zip`**, for example as a OneDrive link or in Teams. Teammates unzip it and double-click **Setup.cmd**. Setup copies the app to their own `%LOCALAPPDATA%\Programs\Jira Ticket Watch`, has them create and paste their own Jira API token, then starts the app at sign-in. Their name and tickets come from Jira. The zip's README is the guide for them.
+- Share **`Team package\Jira Ticket Watch.zip`**, for example as a OneDrive link or in Teams. Teammates unzip it and double-click **Setup.cmd**. Setup copies the app to their own `%LOCALAPPDATA%\Programs\Jira Ticket Watch`, starts it at sign-in and now, and the app's Sign in to Jira window takes their site, email and own API token. Their name and tickets come from Jira. The zip's README is the guide for them.
 - The zip holds none of your files (no settings, ticket list, token or history), and the build checks for that.
 - **After you change the app,** rebuild the zip with `Build-TeamPackage.ps1` and share it again. Teammates update by running Setup.cmd from the new zip, and their settings and token are kept.
 - The team files (Setup, Uninstall, guide) live in the `team\` folder.
@@ -33,7 +33,8 @@ A small tray app that checks Jira every 30 seconds and shows a notification card
 ## Use it
 - **Start:** double-click `Start Jira Ticket Watch.cmd`. An envelope icon appears in the system tray (it may be under the ^ overflow arrow).
 - **Tray icon menu:** Recent updates (double-click the icon), Today's briefing, Your tickets, Check now, Dismiss all notifications, Pause notifications, Theme, Settings, Open Jira, Exit.
-- **Settings window** (since 2026-12-17; before, Settings opened `settings.json` in Notepad): sign-in (opens `Set-JiraToken.ps1`), projects to always include, names to ignore, @mentions, check interval, cards shown at once, card solidity, sound, briefing on/off, time and weekdays, theme. Save writes only those keys to `settings.json` and applies them at once; "Edit the settings file..." opens the raw file for the rest. `JiraTicketWatch.ps1 -ShowSettings` opens it in the running app.
+- **Sign-in window** (since 2026-12-17): tray > **Jira sign-in…**, or the button in Settings. Jira site, email and token, checked with Jira (`/myself`) before the token is saved (DPAPI, as `Set-JiraToken.ps1` does) with the site, email, name and account id. It opens by itself on a first start without a token, when Jira turns the saved token down (once per run), and instead of the old "run Set-JiraToken.ps1" messages. `Set-JiraToken.ps1` still works from a PowerShell window; team Setup no longer runs it.
+- **Settings window** (since 2026-12-17; before, Settings opened `settings.json` in Notepad): sign-in (opens the sign-in window), projects to always include, names to ignore, @mentions, check interval, cards shown at once, card solidity, sound, briefing on/off, time and weekdays, theme. Save writes only those keys to `settings.json` and applies them at once; "Edit the settings file..." opens the raw file for the rest. `JiraTicketWatch.ps1 -ShowSettings` opens it in the running app.
 - **Re-send a missed notification:** `JiraTicketWatch.ps1 -Once -LookbackHours 2 -OnlyKey REP-1941`. **Sample card:** `JiraTicketWatch.ps1 -TestToast`.
 - **Start at sign-in:** run `Install-Autostart.ps1` once. Undo it with `Install-Autostart.ps1 -Remove`.
 
@@ -58,7 +59,7 @@ Run `Set-JiraToken.ps1` once. It asks for the Jira site (`JiraSite`), your email
 ## Limits
 - @mentions on tickets you don't watch (and that aren't yours or in `AlwaysIncludeProjects`) don't alert. Jira has no reliable search for mentions.
 - Offline or on a VPN drop, the tray says "Problem reaching Jira (retrying)". The next good check catches up on what you missed (up to `CatchUpHours`, 12).
-- An expired token shows "Jira sign-in failed. Run Set-JiraToken.ps1".
+- An expired token shows "Jira sign-in failed" in the tray tip and opens the sign-in window.
 - Cards show on the main screen only.
 - With `NotificationStyle: toasts`, more than 3 updates at once become one summary notification.
 

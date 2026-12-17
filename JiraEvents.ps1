@@ -138,6 +138,7 @@ function Get-JiraChangeEvent($Issue, $Comments, $Histories, [datetime]$Since, $M
 function Get-ScanProblem($ErrorRecord) {
     $code = 0
     try { $code = [int]$ErrorRecord.Exception.Response.StatusCode } catch { }
-    if ($code -eq 401 -or $code -eq 403) { return 'Jira sign-in failed. Run Set-JiraToken.ps1' }
+    # if ($code -eq 401 -or $code -eq 403) { return 'Jira sign-in failed. Run Set-JiraToken.ps1' }   # before 2026-12-17
+    if ($code -eq 401 -or $code -eq 403) { return 'Jira sign-in failed' }   # the app then opens its sign-in window
     'Problem reaching Jira (retrying)'
 }

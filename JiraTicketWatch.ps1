@@ -306,7 +306,8 @@ function Initialize-MyName {
 
 function Update-TicketsFromJira([switch]$Quiet) {
     if (-not (Test-JiraToken)) {
-        if (-not $Quiet) { [Windows.Forms.MessageBox]::Show("No Jira API token is set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once, and the app will keep your ticket list in sync with Jira.", $AppName) | Out-Null }
+        # if (-not $Quiet) { [Windows.Forms.MessageBox]::Show("No Jira API token is set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once, and the app will keep your ticket list in sync with Jira.", $AppName) | Out-Null }   # before 2026-12-17
+        if (-not $Quiet) { Show-SignInWindow 'Sign in so the app can keep your ticket list in sync with Jira.' }
         return
     }
     try {
@@ -349,7 +350,8 @@ function Update-TicketsFromJira([switch]$Quiet) {
 function Invoke-JiraScan([datetime]$SinceUtc) {
     $script:ScanOk = $false
     $h = Get-JiraHeaders
-    if (-not $h) { $script:Status = 'No Jira token. Run Set-JiraToken.ps1'; return @() }
+    # if (-not $h) { $script:Status = 'No Jira token. Run Set-JiraToken.ps1'; return @() }   # before 2026-12-17
+    if (-not $h) { $script:Status = 'Not signed in to Jira'; return @() }   # short: the tray tip holds 63 characters
     if (-not $script:S.MyAccountId -and -not $script:S.MyName) { $script:Status = 'Reading your name from Jira'; return @() }
     $base    = "https://$($script:S.JiraSite)/rest/api/3"
     $minutes = [int][Math]::Ceiling(((Get-Date).ToUniversalTime() - $SinceUtc).TotalMinutes) + 2
@@ -1348,7 +1350,8 @@ function New-BriefingForm($rows) {
 # returns $true when the briefing was shown
 function Show-Briefing([switch]$Manual) {
     if (-not (Test-JiraToken)) {
-        if ($Manual) { [Windows.Forms.MessageBox]::Show("The briefing needs the Jira API token.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null }
+        # if ($Manual) { [Windows.Forms.MessageBox]::Show("The briefing needs the Jira API token.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null }   # before 2026-12-17
+        if ($Manual) { Show-SignInWindow 'The briefing needs your Jira sign-in.' }
         return $false
     }
     try {
@@ -1398,7 +1401,8 @@ function Invoke-BriefingTick {
 # function Open-Url([string]$u) { if ($u) { Start-Process $u } }   # before 2026-12-17
 function Open-Url([string]$u) {
     # 2026-12-17: with no Jira site set yet, links come out as https:/// ; say what to do instead
-    if ($u -match '^https?:///') { [Windows.Forms.MessageBox]::Show("Your Jira site isn't set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null; return }
+    # if ($u -match '^https?:///') { [Windows.Forms.MessageBox]::Show("Your Jira site isn't set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null; return }   # before 2026-12-17
+    if ($u -match '^https?:///') { Show-SignInWindow "Your Jira site isn't set up yet."; return }
     if ($u) { Start-Process $u }
 }
 
@@ -1577,11 +1581,11 @@ function Show-SettingsWindow {
     $signed = New-CardLabel $who (Get-UiFont Text 9.5) ($script:P.Text); $signed.Size = New-Object Drawing.Size $cw, 40
     $y = Add-SettingsRow $f 'Signed in as' $signed $y ''
     $signin = New-PillButton $(if (Test-JiraToken) { 'Change sign-in...' } else { 'Set up sign-in...' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 140 28
-    $signin.add_Click({
-            # Set-JiraToken checks the site, email and token with Jira and saves them; the app picks them up on its next check
-            Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $AppDir 'Set-JiraToken.ps1')`""
-            $this.FindForm().Close() })
-    $y = Add-SettingsRow $f '' $signin $y 'Opens a window that checks your sign-in with Jira'
+    # $signin.add_Click({   # before 2026-12-17 (later the same day): opened Set-JiraToken.ps1 in a PowerShell window
+    #         Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $AppDir 'Set-JiraToken.ps1')`""
+    #         $this.FindForm().Close() })
+    $signin.add_Click({ $this.FindForm().Close(); Show-SignInWindow })
+    $y = Add-SettingsRow $f '' $signin $y 'Checks your Jira site, email and API token with Jira'
     $ui.Projects = Set-InputStyle (New-Object Windows.Forms.TextBox); $ui.Projects.BorderStyle = 'FixedSingle'; $ui.Projects.Width = $cw
     $ui.Projects.Text = (@($S0.AlwaysIncludeProjects) -join ', ')
     $y = Add-SettingsRow $f 'Always include projects' $ui.Projects $y 'Project keys, comma-separated, for example HELPDESK'
@@ -1688,6 +1692,159 @@ function Save-SettingsWindow($f) {
     Update-Theme   # redraws open cards and the briefing with the new theme, solidity and card count
 }
 
+# ---------------------------------------------------------------- sign-in window (added 2026-12-17)
+# Replaces typing the site, email and token into a PowerShell window (Set-JiraToken.ps1, which still works).
+# Connect checks them with Jira (/myself) before anything is saved; the token is saved encrypted for this Windows
+# login only (DPAPI), in %LOCALAPPDATA%\JiraTicketWatch\jira-token.bin, as Set-JiraToken.ps1 does.
+function Test-SignInOpen { [bool]($script:SignInForm -and -not $script:SignInForm.IsDisposed) }
+
+# "https://Example.atlassian.net/jira/your-work" or "example" -> "example.atlassian.net"
+function ConvertTo-JiraSite([string]$t) {
+    $t = ($t.Trim() -replace '^[a-zA-Z]+://', '' -split '[/?#]')[0].Trim().ToLower()
+    if ($t -and $t -notmatch '\.') { $t = "$t.atlassian.net" }
+    $t
+}
+
+# what to say when Jira turns the sign-in down, by HTTP status (0 = Jira could not be reached)
+function Get-SignInAdvice([int]$Code, [string]$Site) {
+    switch ($Code) {
+        401 { "Jira didn't accept this email and token together. Check that:`n- the token was made while signed in to your work Atlassian account`n- the email is the one you use for $Site, not a personal one`n- you clicked Create API token, not ""with scopes""`n- the whole token was pasted" }
+        403 { "Jira knows you, but refused access to $Site. Your company may allow tokens only from its network, or your account has no Jira access there. Ask your Atlassian admin." }
+        404 { "There's no Jira at $Site. Open Jira in your browser and copy the address up to the first /, for example yourcompany.atlassian.net." }
+        0   { "Couldn't reach $Site. Check the internet connection (and VPN, if you use one) and the site address." }
+        default { "Jira answered with an error ($Code). Try again in a minute." }
+    }
+}
+
+function Register-WindowDrag($f, $controls) {
+    $start = { param($sender, $evt) if ($evt.Button -eq 'Left') { $script:WindowDrag = @{ Mouse = [Windows.Forms.Cursor]::Position; Form = $sender.FindForm().Location } } }
+    $move = { param($sender, $evt)
+        if ($evt.Button -eq 'Left' -and $script:WindowDrag) {
+            $p = [Windows.Forms.Cursor]::Position; $d = $script:WindowDrag
+            $sender.FindForm().Location = New-Object Drawing.Point ($d.Form.X + $p.X - $d.Mouse.X), ($d.Form.Y + $p.Y - $d.Mouse.Y)
+        } }
+    foreach ($c in @($f) + @($controls)) { $c.add_MouseDown($start); $c.add_MouseMove($move) }
+}
+
+# $Reason: one line on why it opened (for example "The briefing needs your Jira sign-in.")
+function Show-SignInWindow([string]$Reason) {
+    if (Test-SignInOpen) { $script:SignInForm.Activate(); return }
+    if (Test-SettingsOpen) { $script:SettingsForm.Close() }
+    $S0 = $script:S
+    $W = 480; $cw = $W - 48
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon
+    $f.Text = "$AppName - Jira sign-in"; $f.BackColor = $script:P.Back; $f.Width = $W; $f.KeyPreview = $true; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $ui = @{}
+
+    $title = New-CardLabel 'Sign in to Jira' (Get-UiFont Semibold 13) ($script:P.Title); $title.SetBounds(24, 16, 340, 30)
+    $subText = if ($Reason) { $Reason } else { "$AppName gets your tickets and updates straight from Jira." }
+    $sub = New-CardLabel $subText (Get-UiFont Text 9) ($script:P.Muted); $sub.SetBounds(25, 46, $cw, 34)
+    $close = New-CloseCircle { $this.FindForm().Close() }
+    $close.SetBounds($W - 34, 12, 20, 20); $close.Visible = $true
+    Register-WindowDrag $f @($title, $sub)
+    $f.Controls.AddRange(@($close, $title, $sub))
+    $y = 88
+
+    # each field: label, box, gray hint underneath
+    $fields = @(
+        @('Site', 'Jira site', $(if ($S0.JiraSite) { $S0.JiraSite } else { '' }), "As in your browser's address bar, for example yourcompany.atlassian.net"),
+        @('Email', 'Work email', [string]$S0.JiraEmail, 'The email you sign in to Jira with'),
+        @('Token', 'API token', '', 'Get a token: check the page shows your work account (top right), click Create API token (not "with scopes"), name it Jira Ticket Watch, copy it and paste it here.')
+    )
+    foreach ($fd in $fields) {
+        $l = New-CardLabel $fd[1] (Get-UiFont Semibold 9.5) ($script:P.Text); $l.SetBounds(24, $y, 200, 20)
+        $box = Set-InputStyle (New-Object Windows.Forms.TextBox); $box.BorderStyle = 'FixedSingle'; $box.Text = $fd[2]
+        $boxW = if ($fd[0] -eq 'Token') { $cw - 118 } else { $cw }
+        $box.SetBounds(24, $y + 22, $boxW, 26)
+        if ($fd[0] -eq 'Token') { $box.UseSystemPasswordChar = $true }
+        $hintH = if ($fd[0] -eq 'Token') { 34 } else { 18 }
+        $hint = New-CardLabel $fd[3] (Get-UiFont Text 8.5) ($script:P.Muted); $hint.SetBounds(25, $y + 52, $cw, $hintH)
+        $f.Controls.AddRange(@($l, $box, $hint))
+        $ui[$fd[0]] = $box
+        if ($fd[0] -eq 'Token') {
+            $get = New-PillButton 'Get a token' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 110) ($y + 21) 110 27
+            $get.add_Click({ Start-Process 'https://id.atlassian.com/manage-profile/security/api-tokens' })
+            $f.Controls.Add($get)
+        }
+        $y += 52 + $hintH + 12
+    }
+
+    # what Jira said, in red (or "Checking..." while it asks)
+    $ui.Message = New-CardLabel '' (Get-UiFont Text 9) ([Drawing.Color]::FromArgb(255, 69, 58)); $ui.Message.SetBounds(24, $y, $cw, 104)
+    $f.Controls.Add($ui.Message)
+    $y += 110
+    $note = New-CardLabel 'Your token is saved encrypted, for your Windows login on this PC only.' (Get-UiFont Text 8.5) ($script:P.Muted)
+    $note.SetBounds(24, $y + 1, $W - 48 - 216, 32)
+    $cancel = New-PillButton 'Cancel' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 100 - 8 - 96) $y 96 30
+    $cancel.add_Click({ $this.FindForm().Close() })
+    $ui.Connect = New-PillButton 'Connect' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($W - 24 - 100) $y 100 30
+    $ui.Connect.add_Click({ Connect-JiraFromWindow $this.FindForm() })
+    $f.Controls.AddRange(@($note, $cancel, $ui.Connect))
+    $f.Height = $y + 30 + 22
+
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.KeyCode -eq 'Enter') { $evt.SuppressKeyPress = $true; Connect-JiraFromWindow $sender } })
+    $f.Tag = $ui
+    # start in the first empty box
+    $f.add_Shown({ $u = $this.Tag; foreach ($b in @($u.Site, $u.Email, $u.Token)) { if (-not $b.Text) { [void]$b.Focus(); break } } })
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $script:SignInForm = $f
+    $f.Show(); $f.Activate()
+}
+
+function Connect-JiraFromWindow($f) {
+    $ui = $f.Tag
+    $site  = ConvertTo-JiraSite $ui.Site.Text
+    $email = $ui.Email.Text.Trim()
+    $token = $ui.Token.Text.Trim()
+    if (-not $site)  { $ui.Message.Text = 'Enter your Jira site, for example yourcompany.atlassian.net.'; [void]$ui.Site.Focus(); return }
+    if ($email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { $ui.Message.Text = 'Enter the email you sign in to Jira with.'; [void]$ui.Email.Focus(); return }
+    if (-not $token) { $ui.Message.Text = 'Paste your API token. "Get a token" opens the page where you make one.'; [void]$ui.Token.Focus(); return }
+    $ui.Site.Text = $site
+    $ui.Message.ForeColor = $script:P.Muted; $ui.Message.Text = "Checking with $site..."
+    $f.Cursor = 'WaitCursor'; $f.Refresh()
+    $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${email}:$token"))
+    $me = $null; $code = -1
+    try {
+        $me = Invoke-RestMethod -Uri "https://$site/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth"; Accept = 'application/json' } -TimeoutSec 20
+    }
+    catch {
+        $code = 0; if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    }
+    $auth = $null
+    $f.Cursor = 'Default'
+    if (-not $me -or -not $me.accountId) {
+        if ($code -lt 0) { $code = 404 }   # an answer that is not Jira's (a login page, say): treat as a wrong address
+        $ui.Message.ForeColor = [Drawing.Color]::FromArgb(255, 69, 58)
+        $ui.Message.Text = Get-SignInAdvice $code $site
+        Write-Log "Jira sign-in failed for $site (HTTP $code)"
+        return
+    }
+    try {
+        # the token, encrypted for this Windows login only; then the site, email and who you are, in your settings
+        ConvertTo-SecureString $token -AsPlainText -Force | ConvertFrom-SecureString | Set-Content $TokenPath
+        $o = if (Test-Path $SettingsPath) { Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json } else { New-Object psobject }
+        foreach ($pair in @(@('JiraSite', $site), @('JiraEmail', $email), @('MyName', [string]$me.displayName), @('MyAccountId', [string]$me.accountId))) {
+            if ($o.PSObject.Properties[$pair[0]]) { $o.($pair[0]) = $pair[1] } else { $o | Add-Member NoteProperty $pair[0] $pair[1] }
+        }
+        ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+    }
+    catch { $ui.Message.ForeColor = [Drawing.Color]::FromArgb(255, 69, 58); $ui.Message.Text = "Signed in, but couldn't save it: $($_.Exception.Message)"; return }
+    $ui.Token.Text = ''
+    Write-Log "Signed in to Jira as $($me.displayName) on $site"
+    $script:S = Get-Settings
+    $script:SignInPrompted = $false
+    $f.Close()
+    if ($script:IsMainApp) {
+        $script:LastRefresh = [datetime]::MinValue   # sync your ticket list now
+        Invoke-Check
+        if ($script:Tray) { $script:Tray.ShowBalloonTip(5000, "Signed in to Jira as $($me.displayName)", "Your tickets are syncing from $site.", 'Info') }
+    }
+}
+
 # ---------------------------------------------------------------- the check loop
 function Invoke-Check {
     try {
@@ -1709,6 +1866,11 @@ function Invoke-Check {
     catch {
         Write-Log "Check failed: $($_.Exception.Message)"
         $script:Status = Get-ScanProblem $_
+    }
+    # 2026-12-17: Jira turned the saved token down (expired or revoked): open the sign-in window, once per run
+    if ($script:IsMainApp -and $script:Status -eq 'Jira sign-in failed' -and -not $script:SignInPrompted) {
+        $script:SignInPrompted = $true
+        Show-SignInWindow "Jira didn't accept your saved token. It may have expired: make a new one and paste it here."
     }
     if ($script:Tray) {
         $p = if ($script:Paused) { 'Paused' } else { $script:Status }
@@ -1827,6 +1989,7 @@ $miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checke
 [void]$menu.Items.Add($miTheme)
 # [void]$menu.Items.Add('Settings...', $null, { Start-Process notepad.exe -ArgumentList "`"$SettingsPath`"" })   # before 2026-12-17: the raw file
 [void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
+[void]$menu.Items.Add('Jira sign-in...', $null, { Show-SignInWindow })   # 2026-12-17
 [void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
 [void]$menu.Items.Add('-')
 [void]$menu.Items.Add('Exit', $null, {
@@ -1849,6 +2012,8 @@ if ($script:CardsAvailable) {
 else { Write-Log 'Notification cards are unavailable; using Windows notifications' }
 
 Write-Log "Started; watching $($script:Tickets.Count) tickets"
+# 2026-12-17: not signed in yet (a new install): ask for the sign-in in a window, instead of a PowerShell prompt in Setup
+if (-not (Test-JiraToken)) { Show-SignInWindow "Welcome! Sign in once and $AppName will show your Jira updates as they happen." }
 Invoke-Check
 $script:Timer.Start()
 if ($script:CardTimer) { $script:CardTimer.Start() }

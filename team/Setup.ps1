@@ -3,8 +3,8 @@
   Written by Claude on 2026-12-16 for Earl Alcoseba's team.
 
   1. Copies the app to %LOCALAPPDATA%\Programs\Jira Ticket Watch (your own copy, not a shared folder)
-  2. Connects it to your Jira account (you create and paste your own API token)
-  3. Starts it now and every time you sign in to Windows
+  2. Starts it now and every time you sign in to Windows
+  3. The app then opens a window to sign in to Jira (your site, email and your own API token)
 
   Running it again updates the app and keeps your settings and token.
 #>
@@ -33,24 +33,27 @@ Copy-Item -Path (Join-Path $src '*') -Destination $install -Recurse -Force
 Copy-Item -Path (Join-Path $PSScriptRoot 'README.md') -Destination $install -Force
 Write-Host "Installed to $install"
 
-Write-Step 'Connecting to your Jira account...'
-$tokenPath = Join-Path $data 'jira-token.bin'
-$runToken = $true
-if (Test-Path $tokenPath) {
-    $ans = Read-Host 'A Jira token is already saved on this PC. Keep it? (Y/n)'
-    if ($ans -notmatch '^[nN]') { $runToken = $false; Write-Host 'Keeping your saved token.' }
-}
-while ($runToken) {
-    Write-Host 'A browser tab opens where you create a Jira API token. Only you see it; it is saved encrypted for your Windows login.'
-    & (Join-Path $install 'Set-JiraToken.ps1')
-    if (Test-Path $tokenPath) { break }
-    $ans = Read-Host 'The token was not saved. Try again? (Y/n)'
-    if ($ans -match '^[nN]') {
-        Write-Host 'Continuing without it. The app needs the token: it shows no updates until you add one.' -ForegroundColor Yellow
-        Write-Host "Add it later by running: $install\Set-JiraToken.ps1" -ForegroundColor Yellow
-        break
-    }
-}
+# 2026-12-17: the sign-in moved into the app: on its first start it opens a "Sign in to Jira" window (site, email,
+# token, checked with Jira). Before that, setup asked for them here, in this PowerShell window:
+# Write-Step 'Connecting to your Jira account...'
+# $tokenPath = Join-Path $data 'jira-token.bin'
+# $runToken = $true
+# if (Test-Path $tokenPath) {
+#     $ans = Read-Host 'A Jira token is already saved on this PC. Keep it? (Y/n)'
+#     if ($ans -notmatch '^[nN]') { $runToken = $false; Write-Host 'Keeping your saved token.' }
+# }
+# while ($runToken) {
+#     Write-Host 'A browser tab opens where you create a Jira API token. Only you see it; it is saved encrypted for your Windows login.'
+#     & (Join-Path $install 'Set-JiraToken.ps1')
+#     if (Test-Path $tokenPath) { break }
+#     $ans = Read-Host 'The token was not saved. Try again? (Y/n)'
+#     if ($ans -match '^[nN]') {
+#         Write-Host 'Continuing without it. The app needs the token: it shows no updates until you add one.' -ForegroundColor Yellow
+#         Write-Host "Add it later by running: $install\Set-JiraToken.ps1" -ForegroundColor Yellow
+#         break
+#     }
+# }
+
 
 Write-Step 'Starting it at sign-in...'
 & (Join-Path $install 'Install-Autostart.ps1') | Out-Null
@@ -60,7 +63,10 @@ Write-Step 'Starting the app now...'
 Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$install\JiraTicketWatch.ps1`"" -WorkingDirectory $install
 Start-Sleep -Seconds 6
 $running = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$install*JiraTicketWatch.ps1*" }).Count
-if ($running) { Write-Host 'Running. Look for the envelope icon in the system tray (it may be under the ^ arrow).' -ForegroundColor Green }
+if ($running) {
+    Write-Host 'Running. Look for the envelope icon in the system tray (it may be under the ^ arrow).' -ForegroundColor Green
+    if (-not (Test-Path (Join-Path $data 'jira-token.bin'))) { Write-Host 'A "Sign in to Jira" window opens next: fill in your Jira site, email and API token there.' -ForegroundColor Green }
+}
 else { Write-Host "It did not start. Details may be in $data\watcher.log" -ForegroundColor Red }
 
 Write-Host ''

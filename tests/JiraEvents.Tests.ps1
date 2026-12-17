@@ -119,7 +119,7 @@ Describe 'Get-JiraChangeEvent' {
 Describe 'Get-ScanProblem' {
     It 'explains a sign-in failure' {
         $err = [pscustomobject]@{ Exception = [pscustomobject]@{ Message = '401'; Response = [pscustomobject]@{ StatusCode = 401 } } }
-        Get-ScanProblem $err | Should Be 'Jira sign-in failed. Run Set-JiraToken.ps1'
+        Get-ScanProblem $err | Should Be 'Jira sign-in failed'   # 2026-12-17: the app opens its sign-in window instead of naming a script
     }
     It 'retries anything else' {
         $err = [pscustomobject]@{ Exception = [pscustomobject]@{ Message = 'The remote name could not be resolved'; Response = $null } }
