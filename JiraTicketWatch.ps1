@@ -2,7 +2,7 @@
   Jira Ticket Watch
   -----------------
   Sits in the system tray and checks Jira every 30 seconds for new comments and changes on
-  the tickets assigned to you or reported by you (plus HELPDESK requests, and @mentions on
+  the tickets assigned to you or reported by you (plus projects in AlwaysIncludeProjects, and @mentions on
   tickets you watch). No Outlook needed. Each update shows a card in the bottom-right corner
   that stays until you close it. Show more reads the whole note; Open ticket opens Jira.
   Weekdays at 8:00 it also shows a briefing of your open tickets.
@@ -128,12 +128,14 @@ function Copy-FromMailWatcher {
 
 # ---------------------------------------------------------------- settings
 $Defaults = [ordered]@{
-    JiraSite                      = 'yourcompany.atlassian.net'
+    # JiraSite                    = 'yourcompany.atlassian.net'   # before 2026-12-17: one company's site was built in
+    JiraSite                      = ''   # your company's Jira, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 asks for it)
     MyName                        = ''   # your name as Jira shows it (filled in from Jira)
     MyAccountId                   = ''   # your Jira account id (filled in from Jira), so your own updates are left out
     CheckEverySeconds             = 30
     IncludeMentionsOnOtherTickets = $true
-    AlwaysIncludeProjects         = @('HELPDESK')
+    # AlwaysIncludeProjects       = @('HELPDESK')   # before 2026-12-17: one company's IT project was built in
+    AlwaysIncludeProjects         = @()   # project keys whose updates always count as yours, e.g. @('HELPDESK')
     IgnoreActors                  = @()
     MaxSeparateNotifications      = 3
     CatchUpHours                  = 12
@@ -155,7 +157,7 @@ $Defaults = [ordered]@{
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). AlwaysIncludeProjects: projects whose updates are always yours (HELPDESK = your own IT requests). CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     if (Test-Path $SettingsPath) {
         $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
         foreach ($p in $file.PSObject.Properties) { if (-not $p.Name.StartsWith('_')) { $s[$p.Name] = $p.Value } }
@@ -227,7 +229,8 @@ function Remove-TicketRole([string]$Key, [string]$Role) {
 # Get-RoleText is in JiraEvents.ps1
 
 # ---------------------------------------------------------------- Jira (required)
-function Test-JiraToken { (Test-Path $TokenPath) -and [bool]$script:S.JiraEmail }
+# function Test-JiraToken { (Test-Path $TokenPath) -and [bool]$script:S.JiraEmail }   # before 2026-12-17
+function Test-JiraToken { (Test-Path $TokenPath) -and [bool]$script:S.JiraEmail -and [bool]$script:S.JiraSite }   # no built-in site any more
 
 function Get-JiraHeaders {
     if (-not (Test-JiraToken)) { return $null }
@@ -1387,7 +1390,12 @@ function Invoke-BriefingTick {
 }
 
 # ---------------------------------------------------------------- windows
-function Open-Url([string]$u) { if ($u) { Start-Process $u } }
+# function Open-Url([string]$u) { if ($u) { Start-Process $u } }   # before 2026-12-17
+function Open-Url([string]$u) {
+    # 2026-12-17: with no Jira site set yet, links come out as https:/// ; say what to do instead
+    if ($u -match '^https?:///') { [Windows.Forms.MessageBox]::Show("Your Jira site isn't set up yet.`n`nRun Set-JiraToken.ps1 in the app folder once.", $AppName) | Out-Null; return }
+    if ($u) { Start-Process $u }
+}
 
 
 function New-ListForm([string]$Title, [string[]]$Columns) {

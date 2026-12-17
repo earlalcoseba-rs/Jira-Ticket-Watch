@@ -12,7 +12,10 @@ It gets everything straight from Jira, so **Outlook doesn't need to be open** (o
 1. Unzip the folder anywhere, for example in Downloads.
 2. Double-click **Setup.cmd**.
 3. A browser tab opens on Atlassian's API token page. First check that it's signed in with your **work** Atlassian account (top right). Then click **Create API token**, not "Create API token with scopes". Name it `Jira Ticket Watch` and copy it.
-4. Back in the setup window, type your **work** Jira sign-in email and paste the token: right-click once, then press Enter. The token doesn't show on screen as you paste it.
+4. Back in the setup window, type:
+   - your company's **Jira site**, as it appears in the address bar when you open Jira (for example `yourcompany.atlassian.net`)
+   - your **work** Jira sign-in email
+   - the token: paste it with one right-click, then press Enter. The token doesn't show on screen as you paste it.
 
 If it says **401 (Unauthorized)**, the setup window lists what to check. It's almost always a token made while signed in to a personal Atlassian account, a personal email, or a scoped token.
 
@@ -27,7 +30,7 @@ That's it. The app starts right away and every time you sign in to Windows. Look
 - You get a card for:
   - comments and changes on tickets assigned to you or reported by you
   - a ticket being assigned to you, or reassigned away from you
-  - your own HELPDESK requests
+  - any project you list in `AlwaysIncludeProjects` in **Settings…**, for example your IT help desk project
   - @mentions of you on tickets you watch
 - Your own comments and changes are left out.
 - During **Do not disturb**, a presentation or a full-screen app, cards wait and appear afterwards.
@@ -61,7 +64,7 @@ powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\Jira Ticket Wa
 - **Had Jira Mail Watcher before?** The first time Jira Ticket Watch starts, it copies your Jira Mail Watcher settings, token and ticket list. Uninstall Jira Mail Watcher afterwards, or you'll get two cards for every update.
 
 ## Limits
-- @mentions only alert on tickets you're assigned to, reported, watch, or that are HELPDESK requests. Jira has no reliable way to search for mentions anywhere else.
+- @mentions only alert on tickets you're assigned to, reported, watch, or that are in a project listed in `AlwaysIncludeProjects`. Jira has no reliable way to search for mentions anywhere else.
 - When your PC is offline, the tray says "Problem reaching Jira". Once it's back, you get the updates you missed (up to 12 hours).
 - The cards show on your main screen.
 - When the API token expires, the tray says "Jira sign-in failed". Run `Set-JiraToken.ps1` in `%LOCALAPPDATA%\Programs\Jira Ticket Watch` to add a new one.

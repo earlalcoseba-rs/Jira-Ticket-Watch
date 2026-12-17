@@ -33,6 +33,19 @@ Write-Host 'Check that page is signed in with your WORK Atlassian account (top r
 Write-Host 'Click "Create API token" (not "with scopes"), name it "Jira Ticket Watch", copy it, then paste it below.'
 Write-Host 'To paste into the hidden prompt, right-click in this window (or Ctrl+V), once, then press Enter.'
 
+# 2026-12-17: the Jira site is asked for (and saved) instead of assumed, so any company's Jira works
+$site = ''
+if (Test-Path $settings) { try { $s0 = Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json; if ($s0.JiraSite) { $site = [string]$s0.JiraSite } } catch { } }
+$prompt = if ($site) { "Your Jira site (press Enter to keep $site)" } else { 'Your Jira site, as in the address bar (for example yourcompany.atlassian.net)' }
+$typed = (Read-Host $prompt).Trim()
+if ($typed) {
+    # accept a pasted address: drop https://, any path, and add .atlassian.net to a bare name
+    $typed = ($typed -replace '^[a-zA-Z]+://', '' -split '[/?#]')[0].Trim().ToLower()
+    if ($typed -notmatch '\.') { $typed = "$typed.atlassian.net" }
+    $site = $typed
+}
+if (-not $site) { 'Nothing saved (no Jira site given).'; return }
+
 # $email = Read-Host 'Your Atlassian sign-in email'   # before 2026-12-17: a stray space broke sign-in
 $email = (Read-Host 'Your work Atlassian sign-in email').Trim()
 $token = Read-Host 'Paste the API token (hidden)' -AsSecureString
@@ -48,8 +61,8 @@ if (-not $plain) { 'Nothing saved.'; return }
 $token = ConvertTo-SecureString $plain -AsPlainText -Force
 $auth  = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${email}:$plain"))
 $plain = $null
-$site  = 'yourcompany.atlassian.net'
-if (Test-Path $settings) { $s = Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json; if ($s.JiraSite) { $site = $s.JiraSite } }
+# $site  = 'yourcompany.atlassian.net'   # before 2026-12-17: one company's site was built in; now asked for above
+# if (Test-Path $settings) { $s = Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json; if ($s.JiraSite) { $site = $s.JiraSite } }
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $me = Invoke-RestMethod -Uri "https://$site/rest/api/3/myself" -Headers @{ Authorization = "Basic $auth"; Accept = 'application/json' }
@@ -66,11 +79,16 @@ catch {
         Write-Host "  2. The email is the one you use to sign in to $site, not a personal email."
         Write-Host '  3. You clicked "Create API token", not "Create API token with scopes" (scoped tokens do not work here).'
         Write-Host '  4. The whole token was pasted: copy it again and paste once with right-click.'
-        Write-Host '  If all four are right, your company may block tokens from outside its network: ask your Atlassian admin.'
+        Write-Host "  5. $site is your company's Jira address (as in your browser's address bar when you open Jira)."
+        Write-Host '  If all of these are right, your company may block tokens from outside its network: ask your Atlassian admin.'
     }
     elseif ($code -eq 403) {
         Write-Host "Jira knows you but refused access to $site. Your company may allow tokens only from its network or" -ForegroundColor Yellow
         Write-Host 'devices, or your account has no Jira access there: ask your Atlassian admin.' -ForegroundColor Yellow
+    }
+    elseif ($code -eq 404) {
+        Write-Host "There is no Jira at $site. Check the address: open Jira in your browser and copy the part before the first /" -ForegroundColor Yellow
+        Write-Host '(for example yourcompany.atlassian.net).' -ForegroundColor Yellow
     }
     elseif (-not $code) {
         Write-Host "Could not reach $site. Check the internet connection (and VPN, if you use one), then try again." -ForegroundColor Yellow
@@ -82,7 +100,8 @@ catch {
 $token | ConvertFrom-SecureString | Set-Content $tokenPath
 # your email and Jira name go into your settings (the app adds the other settings on its first run)
 $s = if (Test-Path $settings) { Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json } else { New-Object psobject }
-foreach ($kv in @(@('JiraEmail', $email), @('MyName', [string]$me.displayName))) {
+# foreach ($kv in @(@('JiraEmail', $email), @('MyName', [string]$me.displayName))) {   # before 2026-12-17
+foreach ($kv in @(@('JiraSite', $site), @('JiraEmail', $email), @('MyName', [string]$me.displayName))) {
     if ($s.PSObject.Properties[$kv[0]]) { $s.($kv[0]) = $kv[1] } else { $s | Add-Member NoteProperty $kv[0] $kv[1] }
 }
 ConvertTo-Json -InputObject $s -Depth 4 | Set-Content -Encoding UTF8 $settings
