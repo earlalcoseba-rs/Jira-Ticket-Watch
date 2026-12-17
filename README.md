@@ -1,0 +1,64 @@
+# Jira Ticket Watch
+
+A small tray app that checks Jira every 30 seconds and shows a notification card when someone comments on or changes a ticket **assigned to you or reported by you**. It gets everything straight from Jira, so Outlook doesn't need to be open.
+
+**How it differs from Jira Mail Watcher** (`..\Jira Mail Watcher`): that app read Jira's emails in classic Outlook and did nothing while Outlook was closed. This one asks Jira directly, so it also works for teammates on the new Outlook or Outlook on the web. It needs the Jira token (Jira Mail Watcher could run without it). Running both at once gives you two cards for every update.
+
+## Notification cards
+- Cards appear in the bottom-right corner and **stay until you close them**: the **×**, **Open ticket** (opens Jira and closes the card), or **Dismiss all**.
+- New cards stack **on top** of older ones. Each ticket gets one card; more updates on the same ticket are added to its card ("2 updates · latest 4:50 PM").
+- **Show more** opens the whole comment and every field change in the card; long notes scroll. **Show less** folds it back.
+- Up to 5 cards show at once (`MaxVisibleCards` in Settings). Older ones wait behind a "+N more" line; clicking it opens Recent updates.
+- During **Do not disturb**, a presentation or a full-screen app, cards are held and appear afterwards.
+- Cards you haven't closed come back after a restart or sign-in.
+- A sound plays when a card appears (`CardSound: false` turns it off). To go back to Windows notifications, set `NotificationStyle` to `toasts`.
+- **Light or dark:** tray icon > **Theme** > Light, Dark or Match Windows (or `Theme` in Settings: `light`, `dark`, `system`). Open cards and the briefing switch right away.
+
+## Sharing it with the team
+- Share **`Team package\Jira Ticket Watch.zip`**, for example as a OneDrive link or in Teams. Teammates unzip it and double-click **Setup.cmd**. Setup copies the app to their own `%LOCALAPPDATA%\Programs\Jira Ticket Watch`, has them create and paste their own Jira API token, then starts the app at sign-in. Their name and tickets come from Jira. The zip's README is the guide for them.
+- The zip holds none of your files (no settings, ticket list, token or history), and the build checks for that.
+- **After you change the app,** rebuild the zip with `Build-TeamPackage.ps1` and share it again. Teammates update by running Setup.cmd from the new zip, and their settings and token are kept.
+- The team files (Setup, Uninstall, guide) live in the `team\` folder.
+- Don't run the team Setup on your own PC. It would switch your sign-in shortcut to a second installed copy.
+
+## Morning briefing
+- **Monday to Friday at 8:00 AM** a briefing appears in the bottom-right corner (notification cards stack above it). If the PC was off or asleep at 8, it appears the first time the app runs after that on a weekday. Once a day.
+- It lists every **open ticket assigned to you or reported by you**, overdue first, then by due date, then priority.
+- **Top summary:** how many are open, overdue, due in the next 7 days and waiting on you; what's due next; which tickets wait on you; which have had no activity for a week.
+- **Each ticket:** key, title, status, priority, whether it's assigned to you or you reported it, and **what was last done**: who, when, and the comment or change. Hover over that line for the whole comment. Click a ticket to open it.
+- **Colors:** the **left bar** is the priority (dark red Highest, orange High, amber Medium, blue-gray Low). The **label** is the due date: red when overdue, orange for today or tomorrow, yellow within the week, gray later.
+- **Waiting on you** means the newest comment is from someone else (Jira's automation doesn't count).
+- Open it any time with **Today's briefing…** in the tray menu. It needs the Jira token. Settings: `Briefing` (true/false), `BriefingTime`, `BriefingWeekdaysOnly`, `BriefingOpacity`, `BriefingJql`.
+
+## Use it
+- **Start:** double-click `Start Jira Ticket Watch.cmd`. An envelope icon appears in the system tray (it may be under the ^ overflow arrow).
+- **Tray icon menu:** Recent updates (double-click the icon), Today's briefing, Your tickets, Check now, Dismiss all notifications, Pause notifications, Theme, Settings, Open Jira, Exit.
+- **Re-send a missed notification:** `JiraTicketWatch.ps1 -Once -LookbackHours 2 -OnlyKey REP-1941`. **Sample card:** `JiraTicketWatch.ps1 -TestToast`.
+- **Start at sign-in:** run `Install-Autostart.ps1` once. Undo it with `Install-Autostart.ps1 -Remove`.
+
+## Which updates count as yours
+Every check searches Jira for tickets updated since the last check that:
+- are assigned to you, or were reported by you
+- were assigned to you until just now (you get one last card, "Reassigned from you to …", and the ticket drops off Your tickets unless you reported it)
+- are in a project listed in `AlwaysIncludeProjects` (HELPDESK: your own IT requests)
+- you watch. These only give a card when a new comment @mentions you. Set `IncludeMentionsOnOtherTickets` to `false` to turn that off.
+
+For each ticket found, the app reads its newest comments and change history and shows what's new. Your own comments and changes are left out (it matches on your Jira account id). Each comment or change is shown once, even after a restart. The ids already shown are kept for 30 days in `state.json`.
+
+The card shows:
+- **Title:** the ticket key and summary.
+- **Body:** who commented and what they wrote (the first few lines; **Show more** for all of it), plus field changes such as "Status: In Progress → Waiting for Team Support".
+
+The rules live in `JiraEvents.ps1` and are tested by `tests\JiraEvents.Tests.ps1`. To run the tests: `powershell -ExecutionPolicy Bypass -Command "Invoke-Pester .\tests"`.
+
+## The Jira token (required)
+Run `Set-JiraToken.ps1` once. The token is stored encrypted for your Windows login in `%LOCALAPPDATA%\JiraTicketWatch`, not in OneDrive. On first start, Jira Ticket Watch copies the settings, token, ticket list and history from Jira Mail Watcher (`%LOCALAPPDATA%\JiraMailWatcher`) if that folder exists. Without a token, the tray says "No Jira token" and nothing is checked.
+
+## Limits
+- @mentions on tickets you don't watch (and that aren't yours or HELPDESK) don't alert. Jira has no reliable search for mentions.
+- Offline or on a VPN drop, the tray says "Problem reaching Jira (retrying)". The next good check catches up on what you missed (up to `CatchUpHours`, 12).
+- An expired token shows "Jira sign-in failed. Run Set-JiraToken.ps1".
+- Cards show on the main screen only.
+- With `NotificationStyle: toasts`, more than 3 updates at once become one summary notification.
+
+Data and logs: `%LOCALAPPDATA%\JiraTicketWatch\` (tickets.json, history.csv, cards.json, state.json, watcher.log).

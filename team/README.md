@@ -1,0 +1,67 @@
+# Jira Ticket Watch
+
+Within about 30 seconds of someone commenting on or changing a Jira ticket **assigned to you or reported by you**, a card pops up in the bottom-right corner of your screen. It shows who did what and the text of the comment. Every weekday morning you also get a briefing of all your open tickets.
+
+It gets everything straight from Jira, so **Outlook doesn't need to be open** (or installed).
+
+## What you need
+- Windows 10 or 11.
+- A **Jira API token**. You create it yourself during setup; it takes a minute. The app can't work without it.
+
+## Set it up
+1. Unzip the folder anywhere, for example in Downloads.
+2. Double-click **Setup.cmd**.
+3. A browser tab opens on Atlassian's API token page. Click **Create API token**, name it `Jira Ticket Watch`, and copy it.
+4. Back in the setup window, type your Jira sign-in email and paste the token. The token doesn't show on screen as you paste it.
+
+That's it. The app starts right away and every time you sign in to Windows. Look for the envelope icon in the system tray; it may be under the **^** arrow. After setup you can delete the unzipped folder.
+
+**Your token stays yours.** It's saved encrypted for your Windows login only, in `%LOCALAPPDATA%\JiraTicketWatch`. It's never in a shared or OneDrive folder, and it's never sent anywhere except Jira.
+
+## Notification cards
+- Cards **stay until you close them**: the **×** (top left, when you point at the card), **Open ticket** (opens it in Jira and closes the card), or **Dismiss all**.
+- Newer cards stack on top. A ticket gets one card, and later updates on it are added to that card.
+- **Show more** shows the whole comment and every field change.
+- You get a card for:
+  - comments and changes on tickets assigned to you or reported by you
+  - a ticket being assigned to you, or reassigned away from you
+  - your own HELPDESK requests
+  - @mentions of you on tickets you watch
+- Your own comments and changes are left out.
+- During **Do not disturb**, a presentation or a full-screen app, cards wait and appear afterwards.
+
+## Morning briefing
+Monday to Friday at 8:00 AM you get a list of all your open tickets. If your PC was off at 8, it appears the first time the app runs after that.
+- **At the top:** how many are open, overdue, due this week and waiting on you.
+- **Each ticket:** status, priority, and what was last done: who did it, when, and what they wrote. Hover over that line to read all of it. Click a ticket to open it.
+- **Colors:** the **left bar** is the priority (red High or Highest, amber Medium, blue-gray Low). The **label** is the due date: red when overdue, orange for today or tomorrow, yellow this week.
+- **Waiting on you:** the newest comment is from someone else, so the next move is probably yours.
+- Open it any time with **Today's briefing…** in the tray menu.
+
+## Tray icon menu
+Right-click the envelope icon:
+- **Recent updates…:** everything you were notified about, with the comment text.
+- **Today's briefing…**
+- **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
+- **Check now**, **Dismiss all notifications**, **Pause notifications**.
+- **Theme:** Light, Dark or Match Windows.
+- **Settings…:** for example `BriefingTime`, `CardSound`, `CardOpacity`, `MaxVisibleCards` and `CheckEverySeconds`. Changes apply on the next check.
+- **Open Jira**, **Exit**.
+
+To see a sample card, run:
+```
+powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\Jira Ticket Watch\JiraTicketWatch.ps1" -TestToast
+```
+
+## Updating and removing
+- **Update:** run **Setup.cmd** from a newer zip. Your settings and token are kept. Answer **Y** when it asks to keep the saved token.
+- **Remove:** run **Uninstall.cmd**. It asks before deleting your settings, history and token. You can also revoke the token on the same Atlassian page where you created it.
+- **Had Jira Mail Watcher before?** The first time Jira Ticket Watch starts, it copies your Jira Mail Watcher settings, token and ticket list. Uninstall Jira Mail Watcher afterwards, or you'll get two cards for every update.
+
+## Limits
+- @mentions only alert on tickets you're assigned to, reported, watch, or that are HELPDESK requests. Jira has no reliable way to search for mentions anywhere else.
+- When your PC is offline, the tray says "Problem reaching Jira". Once it's back, you get the updates you missed (up to 12 hours).
+- The cards show on your main screen.
+- When the API token expires, the tray says "Jira sign-in failed". Run `Set-JiraToken.ps1` in `%LOCALAPPDATA%\Programs\Jira Ticket Watch` to add a new one.
+
+Problems? Details are in `%LOCALAPPDATA%\JiraTicketWatch\watcher.log`.
