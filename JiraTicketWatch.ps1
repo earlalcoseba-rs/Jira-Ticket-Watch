@@ -110,7 +110,8 @@ $FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished fo
 # $AppVersion = '1.1.0'   # 2026-12-17: updates, sign-in window
 # $AppVersion = '1.2.0'   # 2026-12-17: Remind me later, Focus mode, next-step notes
 # $AppVersion = '1.3.0'   # 2026-12-17: Your progress (week and month to date, past periods)
-$AppVersion = '1.3.1'     # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
+# $AppVersion = '1.3.1'   # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
+$AppVersion = '1.4.0'     # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -632,6 +633,7 @@ function Update-Theme {
         $script:BriefingForm = New-BriefingForm $script:BriefingRows
         $old.Hide(); [void]$script:CardTrash.Add($old)
     }
+    Reset-Hub   # 1.4.0: the tabbed window, in the new theme
     Update-CardStack
 }
 
@@ -1005,6 +1007,7 @@ function Set-NextStep([string]$k, [string]$Text) {
         $script:BriefingForm = New-BriefingForm $script:BriefingRows
         $old.Hide(); [void]$script:CardTrash.Add($old)
     }
+    Update-HubTab 'brief'   # 1.4.0: the Daily brief tab shows it too (its signature includes the notes)
     Update-CardStack
 }
 
@@ -1451,7 +1454,8 @@ function Invoke-CardTick {
         }
         Invoke-FocusTick      # 2026-12-17: countdown and the end of a focus session
         Invoke-ReminderTick   # 2026-12-17: cards whose Remind me later time has come
-        Invoke-ProgressTick   # 1.3.0: Your progress numbers arriving from the background
+        # Invoke-ProgressTick   # 1.3.0: Your progress numbers arriving from the background (before 2026-12-21)
+        Invoke-BackgroundTick   # 1.4.0: the brief and progress data arriving from the background
         Invoke-BriefingTick
     }
     catch { Write-Log "Card tick failed: $($_.Exception.Message)" }
@@ -1462,6 +1466,8 @@ function Invoke-CardTick {
 # ticket assigned to you or reported by you: the left bar's color is the priority, the label on the
 # right is how soon it is due, and the last line is what was last done, by whom and when.
 $script:LastBriefing   = ''
+$script:BriefingAt     = $null   # 1.4.0: when the briefing rows were last loaded (the Daily brief tab reuses them)
+$script:BriefError     = ''
 $script:BriefingRetry  = [datetime]::MinValue
 $BriefingWidth = 660
 
@@ -1561,6 +1567,65 @@ function Get-LastActivity([string]$Key, $h, [string]$base) {
     @{ Last = $best; LastComment = $lastComment }
 }
 
+# 1.4.0 (2026-12-21): the requests are made by $BackgroundScript ('brief'), all tickets at once instead of three calls
+# per ticket in a row; the app usually runs it in the background (Start-BriefingFetch). This waits for it (-Once -Briefing).
+function Get-BriefingArg { @{ Jql = [string]$script:S.BriefingJql; Fields = @('summary', 'status', 'priority', 'duedate', 'assignee', 'reporter') } }
+
+function Get-BriefingData {
+    $h = Get-JiraHeaders
+    if (-not $h) { throw 'No Jira token is set up (run Set-JiraToken.ps1).' }
+    ConvertTo-BriefingRows (& $BackgroundScript 'brief' ([string]$script:S.JiraSite) $h (Get-BriefingArg))
+}
+
+# what Get-LastActivity finds, from comments (newest first) and changes already fetched (1.4.0)
+function Get-LastActivityFromRaw($comments, $histories) {
+    $best = $null; $lastComment = $null
+    $c = @($comments | Where-Object { $_ -and -not (Test-BotAuthor $_.author) })[0]
+    if ($c) {
+        $text = ((ConvertFrom-Adf $c.body) -replace '\s+', ' ').Trim()
+        $lastComment = [pscustomobject]@{ Who = [string]$c.author.displayName; When = (ConvertFrom-JiraTime $c.created); Text = $text; IsComment = $true }
+        $best = $lastComment
+    }
+    foreach ($hist in @($histories | Where-Object { $_ } | Sort-Object { ConvertFrom-JiraTime $_.created } -Descending)) {
+        if (Test-BotAuthor $hist.author) { continue }
+        $parts = @(foreach ($it in $hist.items) { Format-BriefingChange $it })
+        if (-not $parts.Count) { continue }
+        $when = ConvertFrom-JiraTime $hist.created
+        if (-not $best -or $when -gt $best.When) { $best = [pscustomobject]@{ Who = [string]$hist.author.displayName; When = $when; Text = ($parts -join '; '); IsComment = $false } }
+        break
+    }
+    @{ Last = $best; LastComment = $lastComment }
+}
+
+# the briefing rows from what $BackgroundScript 'brief' brought back
+function ConvertTo-BriefingRows($raw) {
+    if ($raw.Me) { $script:MyAccountId = [string]$raw.Me }
+    foreach ($e in @($raw.Errors)) { Write-Log "Briefing: $e" }
+    $rows = foreach ($i in @($raw.Issues | Where-Object { $_ })) {
+        $f = $i.fields
+        $roles = @()
+        if ($f.assignee.accountId -eq $script:MyAccountId) { $roles += 'Assigned to you' }
+        if ($f.reporter.accountId -eq $script:MyAccountId) { $roles += $(if ($roles.Count) { 'you reported it' } else { 'You reported it' }) }
+        $act = Get-LastActivityFromRaw $raw.Comments[[string]$i.key] $raw.Changes[[string]$i.key]
+        $due = if ($f.duedate) { [datetime]::ParseExact([string]$f.duedate, 'yyyy-MM-dd', $null) } else { $null }
+        $pri = [string]$f.priority.name
+        $last = $act.Last
+        [pscustomobject]@{
+            Key = [string]$i.key; Summary = [string]$f.summary; Status = [string]$f.status.name
+            Priority = $pri; PriorityRank = (Get-PriorityStyle $pri).Rank; Due = $due
+            Role = ($roles -join ', ')
+            LastWho  = if ($last) { $(if ($last.Who -eq $script:S.MyName) { 'You' } else { $last.Who }) } else { '' }
+            LastWhen = if ($last) { $last.When } else { $null }
+            LastText = if ($last) { $last.Text } else { 'No comments or changes yet' }
+            WaitingOnYou = [bool]($act.LastComment -and $act.LastComment.Who -ne $script:S.MyName)
+            WaitingFrom  = if ($act.LastComment) { $act.LastComment.Who } else { '' }
+            Url = "https://$($script:S.JiraSite)/browse/$($i.key)"
+        }
+    }
+    @($rows | Sort-Object @{ e = { if ($_.Due) { $_.Due } else { [datetime]::MaxValue } } }, PriorityRank, Key)
+}
+
+<# before 2026-12-21 (1.4.0): Get-BriefingData asked Jira here, one ticket after another, on the app's main thread
 function Get-BriefingData {
     $h = Get-JiraHeaders
     if (-not $h) { throw 'No Jira token is set up (run Set-JiraToken.ps1).' }
@@ -1600,6 +1665,7 @@ function Get-BriefingData {
     # overdue first, then soonest due, then highest priority; no due date last
     @($rows | Sort-Object @{ e = { if ($_.Due) { $_.Due } else { [datetime]::MaxValue } } }, PriorityRank, Key)
 }
+#>
 
 function Get-BriefingSummary($rows) {
     $today = (Get-Date).Date
@@ -1639,12 +1705,96 @@ function Get-FitText([string]$text, [Drawing.Font]$font, [int]$width) {
 function Add-BriefingClick($c, [string]$url) {
     $c.Tag = $url; $c.Cursor = 'Hand'
     $c.add_Click({ Open-Url $this.Tag })
-    $c.add_MouseWheel({ param($sender, $evt) Move-BriefingScroll $evt.Delta })
+    # $c.add_MouseWheel({ param($sender, $evt) Move-BriefingScroll $evt.Delta })   # before 2026-12-21
+    $c.add_MouseWheel({ param($sender, $evt) Move-BriefingScroll $evt.Delta $sender })   # 1.4.0: the list it sits in (popup or Daily brief tab)
 }
 
-function Move-BriefingScroll([int]$delta) {
-    $p = $script:BriefingList
+# function Move-BriefingScroll([int]$delta) {   # before 2026-12-21
+#     $p = $script:BriefingList
+function Move-BriefingScroll([int]$delta, $from) {
+    $p = $from; while ($p -and -not ($p -is [Windows.Forms.Panel] -and $p.AutoScroll)) { $p = $p.Parent }
+    if (-not $p) { $p = $script:BriefingList }
     if ($p -and -not $p.IsDisposed -and $p.AutoScroll) { $p.AutoScrollPosition = New-Object Drawing.Point 0, ([Math]::Max(0, - $p.AutoScrollPosition.Y - $delta)) }
+}
+
+# 1.4.0 (2026-12-21): the ticket rows, used by the briefing popup and the Daily brief tab. $W is the width of the
+# window (the list is 2 px narrower, inside the border); it scrolls past $maxList. Returns @{ Panel; Height; Tip }.
+function New-BriefingList($rows, [int]$W, [int]$maxList) {
+    $pad = 20; $dark = $script:P.Text; $gray = $script:P.Muted
+    $list = New-Object Windows.Forms.Panel
+    $list.BackColor = $script:P.Back
+    $rowH = 76
+    $tip = New-Object Windows.Forms.ToolTip; $tip.ShowAlways = $true; $tip.AutoPopDelay = 30000; $tip.InitialDelay = 400
+    $ry = 0
+    $innerW = $W - 2
+    $scrollW = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    $baseRowH = $rowH
+    $needScroll = (($rows | ForEach-Object { if (Get-NextStep $_.Key) { $baseRowH + 20 } else { $baseRowH } } | Measure-Object -Sum).Sum) -gt $maxList
+    $rw = if ($needScroll) { $innerW - $scrollW } else { $innerW }
+    foreach ($r in $rows) {
+        $nextStep = Get-NextStep $r.Key
+        $rowH = if ($nextStep) { $baseRowH + 20 } else { $baseRowH }
+        $row = New-Object Windows.Forms.Panel; $row.SetBounds(0, $ry, $rw, $rowH); $row.BackColor = $script:P.Back
+        Add-BriefingClick $row $r.Url
+        $bar = New-Object Windows.Forms.Panel; $bar.BackColor = (Get-PriorityStyle $r.Priority).Color; $bar.SetBounds(0, 0, 6, $rowH - 1)
+        Add-BriefingClick $bar $r.Url
+        $tip.SetToolTip($bar, "Priority: $($r.Priority)")
+        $ds = Get-DueStyle $r.Due
+        $badgeFont = Get-UiFont Semibold 8.5
+        $bw = [Windows.Forms.TextRenderer]::MeasureText($ds.Text, $badgeFont).Width + 16
+        $badge = New-PillButton $ds.Text $ds.Back $ds.Fore $badgeFont ($rw - $bw - 16) 10 $bw 20
+        $badge.Tag.Url = $r.Url; $badge.add_Click({ Open-Url $this.Tag.Url })
+        if ($r.Due) { $tip.SetToolTip($badge, 'Due ' + $r.Due.ToString('dddd, MMMM d')) }
+        $key = New-CardLabel $r.Key (Get-UiFont Semibold 10) $dark
+        $kw = [Windows.Forms.TextRenderer]::MeasureText($r.Key, $key.Font).Width + 2
+        $key.SetBounds(18, 9, $kw, 22); Add-BriefingClick $key $r.Url
+        $sumW = $rw - $bw - 16 - (18 + $kw + 4) - 10; $sumFont = Get-UiFont Text 10; $sum = New-CardLabel (Get-FitText $r.Summary $sumFont $sumW) $sumFont $dark
+        $sum.SetBounds(18 + $kw + 4, 9, $sumW, 22); $sum.AutoSize = $true
+        $tip.SetToolTip($sum, $r.Summary)
+        $metaText = "$($r.Status) $Dot $($r.Priority) priority $Dot $($r.Role)"
+        $metaFont = Get-UiFont Text 8.5; $meta = New-CardLabel (Get-FitText $metaText $metaFont ($rw - 200)) $metaFont $gray
+        $meta.SetBounds(18, 32, $rw - 200, 18); $meta.AutoSize = $true; Add-BriefingClick $meta $r.Url
+        $row.Controls.AddRange(@($bar, $badge, $key, $sum, $meta))
+        if ($r.WaitingOnYou) {
+            $wait = New-CardLabel "Waiting on you" (Get-UiFont Semibold 8.5) $script:P.Link
+            $wait.TextAlign = 'MiddleRight'; $wait.SetBounds($rw - 196, 32, 180, 18); Add-BriefingClick $wait $r.Url
+            $tip.SetToolTip($wait, "The newest comment is from $($r.WaitingFrom)")
+            $row.Controls.Add($wait)
+        }
+        $lastText = if ($r.LastWhen) { "$($r.LastWho), $(Format-WhenShort $r.LastWhen): $($r.LastText)" } else { $r.LastText }
+        $lastFont = Get-UiFont Text 9; $last = New-CardLabel (Get-FitText $lastText $lastFont ($rw - 34)) $lastFont ($script:P.Last)
+        $last.SetBounds(18, 51, $rw - 34, 20); $last.AutoSize = $true; Add-BriefingClick $last $r.Url
+        $full = if ($lastText.Length -gt 600) { $lastText.Substring(0, 597) + '...' } else { $lastText }
+        $tip.SetToolTip($last, ($full -replace '(.{1,90})(\s|$)', "`$1`n").Trim())
+        $row.Controls.Add($last)
+        if ($nextStep) {
+            $ns = New-CardLabel (Get-FitText "Next step: $nextStep" (Get-UiFont Semibold 9) ($rw - 34)) (Get-UiFont Semibold 9) ($script:P.Link)
+            $ns.SetBounds(18, 71, $rw - 34, 20); $ns.Cursor = 'Hand'; $ns.Tag = $r.Key
+            $ns.add_Click({ Show-NextStepWindow $this.Tag })
+            $tip.SetToolTip($ns, "Next step: $nextStep (click to change it)")
+            $row.Controls.Add($ns)
+        }
+        else {
+            $last.Width = [Math]::Min($last.Width, $rw - 34 - 100)
+            $last.Text = Get-FitText $lastText $lastFont ($rw - 34 - 100); $last.AutoSize = $false; $last.Width = $rw - 34 - 100
+            $ns = New-CardLabel '+ Next step' (Get-UiFont Text 8.5) ($script:P.Link)
+            $ns.TextAlign = 'MiddleRight'; $ns.SetBounds($rw - 16 - 96, 51, 96, 20); $ns.Cursor = 'Hand'; $ns.Tag = $r.Key
+            $ns.add_Click({ Show-NextStepWindow $this.Tag })
+            $row.Controls.Add($ns)
+        }
+        $line = New-Object Windows.Forms.Panel; $line.BackColor = $script:P.RowLine; $line.SetBounds(18, $rowH - 1, $rw - 18, 1)
+        $row.Controls.Add($line)
+        $list.Controls.Add($row)
+        $ry += $rowH
+    }
+    if (-not @($rows).Count) {
+        $none = New-CardLabel 'No open tickets. Enjoy the day!' (Get-UiFont Text 10) $gray
+        $none.SetBounds($pad, 14, $W - 2 * $pad, 24); $list.Controls.Add($none); $ry = 50
+    }
+    $listH = [Math]::Min($ry, $maxList)
+    $list.AutoScroll = $needScroll
+    $list.Size = New-Object Drawing.Size $innerW, $listH
+    @{ Panel = $list; Height = $listH; Tip = $tip }
 }
 
 function New-BriefingForm($rows) {
@@ -1679,7 +1829,12 @@ function New-BriefingForm($rows) {
     $sep = New-Object Windows.Forms.Panel; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $f.Controls.Add($sep)
     $y += 1
 
-    # one row per ticket
+    # one row per ticket (1.4.0: built by New-BriefingList, shared with the Daily brief tab)
+    $maxList = [int]($wa.Height * 0.85) - $y - 50
+    $bl = New-BriefingList $rows $W $maxList
+    $list = $bl.Panel; $script:BriefingTip = $bl.Tip; $listH = $bl.Height
+    $list.Location = New-Object Drawing.Point 1, $y
+    <# before 2026-12-21 (1.4.0): the rows were built here
     $list = New-Object Windows.Forms.Panel
     $list.BackColor = $script:P.Back
     $rowH = 76
@@ -1761,6 +1916,7 @@ function New-BriefingForm($rows) {
     $listH = [Math]::Min($ry, $maxList)
     $list.AutoScroll = $needScroll
     $list.SetBounds(1, $y, $innerW, $listH)
+    #>
     $f.Controls.Add($list)
     $script:BriefingList = $list
     $y += $listH
@@ -1776,7 +1932,8 @@ function New-BriefingForm($rows) {
     $all.add_Click({ Open-Url $this.Tag })
     $ref = New-CardLabel 'Refresh' (Get-UiFont Semibold 9) $script:P.Link
     $ref.TextAlign = 'MiddleRight'; $ref.SetBounds($W - 150 - $pad - 80, $y + 6, 70, 26); $ref.Cursor = 'Hand'
-    $ref.add_Click({ [void](Show-Briefing -Manual) })
+    # $ref.add_Click({ [void](Show-Briefing -Manual) })   # before 2026-12-21
+    $ref.add_Click({ [void](Start-BriefingFetch 'manual') })
     $f.Controls.AddRange(@($legend, $all, $ref))
     $f.Height = $y + 38
     $bo = 0.97; try { $bo = [double]$script:S.BriefingOpacity } catch { }
@@ -1786,6 +1943,54 @@ function New-BriefingForm($rows) {
     $f
 }
 
+# 1.4.0 (2026-12-21): the briefing loads in the background and shows when it arrives (Complete-BriefingFetch).
+# $Show: 'auto' = the morning briefing (sound, counts as today's), 'manual' = asked for (no sound), '' = only for the
+# Daily brief tab. Returns $false when it can't start (not signed in).
+function Start-BriefingFetch([string]$Show) {
+    if (-not (Test-JiraToken)) { if ($Show -eq 'manual') { Show-SignInWindow 'The briefing needs your Jira sign-in.' }; return $false }
+    $running = @($script:BgJobs | Where-Object { $_.Kind -eq 'brief' })[0]
+    if ($running) {
+        # already loading: show it when it arrives if this call wants that ('auto' wins, it marks the day)
+        if ($Show -and ($running.Ctx.Show -ne 'auto')) { $running.Ctx.Show = $Show }
+        return $true
+    }
+    Start-Background 'brief' 'brief' (Get-BriefingArg) @{ Show = $Show }
+}
+
+function Complete-BriefingFetch($raw, [string]$err, $ctx) {
+    $show = [string]$ctx.Show
+    if ($err -or -not $raw) {
+        Write-Log "Briefing failed: $err"
+        $script:BriefError = if ($err) { $err } else { 'no answer from Jira' }
+        if ($show -eq 'auto') { $script:BriefingRetry = (Get-Date).AddMinutes(5) }   # Jira or the network not ready yet
+        elseif ($show -eq 'manual') { [Windows.Forms.MessageBox]::Show("The briefing could not be loaded from Jira:`n$err", $AppName) | Out-Null }
+        Update-HubTab 'brief'
+        return
+    }
+    $rows = @(ConvertTo-BriefingRows $raw)
+    $script:BriefingRows = $rows; $script:BriefingAt = Get-Date; $script:BriefError = ''
+    if ($show) {
+        $f = New-BriefingForm $rows
+        if (Test-BriefingOpen) { $script:BriefingForm.Hide(); [void]$script:CardTrash.Add($script:BriefingForm) }
+        $script:BriefingForm = $f
+        Update-CardStack     # bottom-right, with any notification cards above it
+        if ($script:S.CardSound -and $show -eq 'auto') {
+            try { $wav = Join-Path $env:WINDIR 'Media\Windows Notify System Generic.wav'; if (Test-Path $wav) { (New-Object Media.SoundPlayer $wav).Play() } } catch { }
+        }
+        if ($show -eq 'auto') { $script:LastBriefing = (Get-Date).ToString('yyyy-MM-dd'); Save-State }
+        Write-Log "Briefing shown: $($rows.Count) open tickets"
+    }
+    elseif (Test-BriefingOpen) {
+        # the popup is open: it shows the newer rows too
+        $old = $script:BriefingForm; $script:BriefingForm = New-BriefingForm $rows; $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack
+    }
+    Update-HubTab 'brief'
+}
+
+# 1.4.0: kept for anything that still calls it; the briefing now arrives a moment later, in the background
+function Show-Briefing([switch]$Manual) { Start-BriefingFetch $(if ($Manual) { 'manual' } else { 'auto' }) }
+
+<# before 2026-12-21 (1.4.0): asked Jira and showed it right away, on the app's main thread
 # returns $true when the briefing was shown
 function Show-Briefing([switch]$Manual) {
     if (-not (Test-JiraToken)) {
@@ -1814,6 +2019,7 @@ function Show-Briefing([switch]$Manual) {
         return $false
     }
 }
+#>
 
 function Test-BriefingDue {
     if (-not $script:S.Briefing) { return $false }
@@ -1829,11 +2035,16 @@ function Test-BriefingDue {
 
 function Invoke-BriefingTick {
     $req = Join-Path $InboxDir 'briefing.request'
-    if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Show-Briefing -Manual) }
+    # if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Show-Briefing -Manual) }   # before 2026-12-21
+    if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Start-BriefingFetch 'manual') }
     # if ((Test-BriefingDue) -and -not (Test-QuietTime)) {   # before 2026-12-17
     if ((Test-BriefingDue) -and -not (Test-QuietTime) -and -not (Test-FocusActive)) {   # during Focus mode it waits for the end
-        if (Show-Briefing) { $script:LastBriefing = (Get-Date).ToString('yyyy-MM-dd'); Save-State }
-        else { $script:BriefingRetry = (Get-Date).AddMinutes(5) }   # Jira or the network not ready yet
+        # if (Show-Briefing) { $script:LastBriefing = (Get-Date).ToString('yyyy-MM-dd'); Save-State }   # before 2026-12-21
+        # else { $script:BriefingRetry = (Get-Date).AddMinutes(5) }   # Jira or the network not ready yet
+        # 1.4.0: loads in the background; Complete-BriefingFetch shows it and marks the day done. Until then (or if it
+        # fails) this waits 5 minutes before trying again.
+        $script:BriefingRetry = (Get-Date).AddMinutes(5)
+        [void](Start-BriefingFetch 'auto')
     }
 }
 
@@ -1873,6 +2084,7 @@ function Get-PeriodRange([string]$Kind, [int]$Offset) {
 
 function Get-RangeKey([datetime]$a, [datetime]$b) { "$($a.ToString('yyyy-MM-dd HH:mm'))|$($b.ToString('yyyy-MM-dd HH:mm'))" }
 
+<# before 2026-12-21 (1.4.0): 1.3.0 searched each stretch of time apart; see "progress data" below
 # the searches for one stretch of time; Id = range key + measure
 function Get-ProgressJobs([datetime]$a, [datetime]$b) {
     $rk = Get-RangeKey $a $b
@@ -1965,6 +2177,7 @@ function Invoke-ProgressTick {
     if (Test-ProgressOpen) { Update-ProgressWindow; Request-ProgressData }
 }
 
+#>
 function Get-FocusMinutes([datetime]$a, [datetime]$b) {
     $m = 0; $n = 0
     if (Test-Path $FocusLogPath) {
@@ -1976,6 +2189,7 @@ function Get-FocusMinutes([datetime]$a, [datetime]$b) {
     @{ Minutes = $m; Sessions = $n }
 }
 
+<# before 2026-12-21 (1.4.0): replaced by Get-PeriodStats
 # the numbers for one stretch of time, from the search results ($null while still loading)
 function Get-ProgressStats([datetime]$a, [datetime]$b) {
     $R = $script:Progress.Results; $rk = Get-RangeKey $a $b
@@ -1998,8 +2212,10 @@ function Get-ProgressStats([datetime]$a, [datetime]$b) {
     }
 }
 
+#>
 function Format-Minutes([int]$m) { if ($m -lt 60) { "${m}m" } else { '{0}h {1:00}m' -f [Math]::Floor($m / 60), ($m % 60) } }
 
+<# before 2026-12-21 (1.4.0): the 1.3.0 Your progress window, replaced by the tabbed window below
 function Test-ProgressOpen { [bool]($script:ProgressForm -and -not $script:ProgressForm.IsDisposed) }
 
 function Show-ProgressWindow {
@@ -2190,6 +2406,589 @@ function Update-ProgressWindow {
     $f.ResumeLayout()
     $f.Invalidate()
 }
+
+#>
+# ---------------------------------------------------------------- background loading (added 2026-12-21, 1.4.0)
+# Jira and Confluence requests for the Daily brief and the progress tabs run in a separate runspace, so cards keep
+# working. Inside it the requests go out together (HttpClient), not one after another: a progress tab is 8 searches
+# sent at once, and the brief is 2 rounds for all tickets instead of 3 calls per ticket in a row.
+#   'search': $Arg = @( @{ Id; Kind 'jql'|'cql'; Query; Fields } ) -> @{ Id = @{ Count; Issues; Error } }
+#   'brief' : $Arg = @{ Jql; Fields } -> @{ Me; Issues; Comments = @{ key = comments }; Changes = @{ key = histories }; Errors }
+$BackgroundScript = {
+    param([string]$Mode, [string]$Site, $Headers, $Arg)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ([Net.ServicePointManager]::DefaultConnectionLimit -lt 12) { [Net.ServicePointManager]::DefaultConnectionLimit = 12 }   # .NET Framework allows 2 at a time per site otherwise
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromSeconds(40)
+    $client.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue 'Basic', ([string]$Headers.Authorization -replace '^Basic\s+', '')
+    $client.DefaultRequestHeaders.Accept.Add((New-Object Net.Http.Headers.MediaTypeWithQualityHeaderValue 'application/json'))
+
+    # sends every request at once; one result per request, in order: @{ Ok; Code; Json; Error }
+    function Send-All($reqs) {
+        $tasks = @(foreach ($r in @($reqs | Where-Object { $_ })) {
+                if ($r.Body) { $client.PostAsync([string]$r.Url, (New-Object Net.Http.StringContent ([string]$r.Body, [Text.Encoding]::UTF8, 'application/json'))) }
+                else { $client.GetAsync([string]$r.Url) }
+            })
+        foreach ($t in $tasks) {
+            try {
+                $resp = $t.GetAwaiter().GetResult()
+                $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                if ($resp.IsSuccessStatusCode) { @{ Ok = $true; Code = [int]$resp.StatusCode; Json = (ConvertFrom-Json $text) } }
+                else { @{ Ok = $false; Code = [int]$resp.StatusCode; Error = "$([int]$resp.StatusCode) $($resp.ReasonPhrase)" } }
+            }
+            catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; @{ Ok = $false; Code = 0; Error = $e.Message } }
+        }
+    }
+    $jqlUrl = "https://$Site/rest/api/3/search/jql"
+    function New-JqlRequest($q, $fields, $next) {
+        $b = @{ jql = [string]$q; fields = @($fields); maxResults = 100 }
+        if ($next) { $b.nextPageToken = $next }
+        @{ Url = $jqlUrl; Body = (ConvertTo-Json $b -Depth 4) }
+    }
+    # a search's issues: its first page, plus any further pages (rare here), one after another
+    function Get-AllPages($q, $fields, $r) {
+        $issues = @($r.Json.issues | Where-Object { $_ })
+        while ($r.Ok -and $r.Json.nextPageToken -and -not $r.Json.isLast -and $issues.Count -lt 2000) {
+            $r = @(Send-All @(New-JqlRequest $q $fields $r.Json.nextPageToken))[0]
+            if ($r.Ok) { $issues += @($r.Json.issues | Where-Object { $_ }) }
+        }
+        $issues
+    }
+
+    if ($Mode -eq 'search') {
+        $jobs = @($Arg)
+        $reqs = @(foreach ($j in $jobs) {
+                if ($j.Kind -eq 'cql') { @{ Url = "https://$Site/wiki/rest/api/search?limit=1&cql=" + [uri]::EscapeDataString([string]$j.Query) } }
+                else { New-JqlRequest $j.Query $j.Fields $null }
+            })
+        $res = @(Send-All $reqs)
+        $out = @{}
+        for ($i = 0; $i -lt $jobs.Count; $i++) {
+            $j = $jobs[$i]; $r = $res[$i]
+            if (-not $r.Ok) { $out[$j.Id] = @{ Count = $null; Issues = @(); Error = $r.Error }; continue }
+            if ($j.Kind -eq 'cql') { $out[$j.Id] = @{ Count = [int]$r.Json.totalSize; Issues = @() } }
+            else { $iss = @(Get-AllPages $j.Query $j.Fields $r); $out[$j.Id] = @{ Count = $iss.Count; Issues = $iss } }
+        }
+        return $out
+    }
+
+    if ($Mode -eq 'brief') {
+        $base = "https://$Site/rest/api/3"
+        $first = @(Send-All @((New-JqlRequest $Arg.Jql $Arg.Fields $null), @{ Url = "$base/myself" }))
+        if (-not $first[0].Ok) { throw "Jira search failed: $($first[0].Error)" }
+        $issues = @(Get-AllPages $Arg.Jql $Arg.Fields $first[0])
+        $me = if ($first[1].Ok) { [string]$first[1].Json.accountId } else { '' }
+        $comments = @{}; $changes = @{}; $totals = @{}; $errors = @()
+        if ($issues.Count) {
+            # round 1, every ticket at once: its newest comments, and how long its history is
+            $reqs = @(foreach ($i in $issues) { @{ Url = "$base/issue/$($i.key)/comment?orderBy=-created&maxResults=10" }; @{ Url = "$base/issue/$($i.key)/changelog?maxResults=1" } })
+            $r1 = @(Send-All $reqs)
+            for ($n = 0; $n -lt $issues.Count; $n++) {
+                $k = [string]$issues[$n].key; $c = $r1[2 * $n]; $h = $r1[2 * $n + 1]
+                if ($c.Ok) { $comments[$k] = @($c.Json.comments) } else { $errors += "could not read comments for ${k}: $($c.Error)" }
+                if ($h.Ok) { $totals[$k] = [int]$h.Json.total } else { $errors += "could not read changes for ${k}: $($h.Error)" }
+            }
+            # round 2, every ticket that has a history: its last 10 changes
+            $keys = @($totals.Keys | Where-Object { $totals[$_] -gt 0 })
+            if ($keys.Count) {
+                $r2 = @(Send-All @(foreach ($k in $keys) { @{ Url = "$base/issue/$k/changelog?startAt=$([Math]::Max(0, $totals[$k] - 10))&maxResults=10" } }))
+                for ($n = 0; $n -lt $keys.Count; $n++) {
+                    if ($r2[$n].Ok) { $changes[$keys[$n]] = @($r2[$n].Json.values) } else { $errors += "could not read changes for $($keys[$n]): $($r2[$n].Error)" }
+                }
+            }
+        }
+        return @{ Me = $me; Issues = $issues; Comments = $comments; Changes = $changes; Errors = $errors }
+    }
+}
+
+$script:BgJobs = New-Object Collections.ArrayList
+
+# runs $BackgroundScript in its own runspace; $Kind and $Ctx tell Invoke-BackgroundTick what to do with the answer
+function Start-Background([string]$Kind, [string]$Mode, $Arg, [hashtable]$Ctx) {
+    $h = Get-JiraHeaders
+    if (-not $h) { return $false }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($BackgroundScript).AddArgument($Mode).AddArgument([string]$script:S.JiraSite).AddArgument($h).AddArgument($Arg)
+    [void]$script:BgJobs.Add(@{ Kind = $Kind; Ctx = $Ctx; PS = $ps; Async = $ps.BeginInvoke(); Started = Get-Date })
+    $true
+}
+
+function Test-BackgroundBusy([string]$Kind, [string]$Key) {
+    @($script:BgJobs | Where-Object { $_.Kind -eq $Kind -and (-not $Key -or $_.Ctx.Key -eq $Key) }).Count -gt 0
+}
+
+# every second (from the card tick): hands finished answers on
+function Invoke-BackgroundTick {
+    foreach ($j in @($script:BgJobs)) {
+        if (-not $j.Async.IsCompleted) { continue }
+        $script:BgJobs.Remove($j)
+        $res = $null; $err = ''
+        try { $res = @($j.PS.EndInvoke($j.Async))[0] }
+        catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $err = $e.Message }
+        finally { $j.PS.Dispose() }
+        try {
+            switch ($j.Kind) {
+                'brief' { Complete-BriefingFetch $res $err $j.Ctx }
+                'period' { Complete-PeriodFetch $res $err $j.Ctx }
+                'open' { Complete-OpenFetch $res $err }
+            }
+        }
+        catch { Write-Log "Handling $($j.Kind) data failed: $($_.Exception.Message)" }
+    }
+}
+
+# ---------------------------------------------------------------- progress data (added 2026-12-21, 1.4.0)
+# One entry per week or month shown, in $script:PeriodCache, key "week|2026-12-14". Four searches cover the whole
+# stretch from the start of the period before to the end of this one and are split by date here; assigned and
+# Confluence pages are counted for each part. Dates are kept as ISO text so entries can go into a file.
+#   - a past (closed) period hardly changes: kept in progress-cache.json, used even after a restart
+#   - the current week or month: used for $CurrentPeriodMinutes, then asked again in the background
+#   - Refresh always asks again
+$ProgressCachePath = Join-Path $StateDir 'progress-cache.json'
+$CurrentPeriodMinutes = 5
+$script:PeriodCache = $null
+$script:PeriodErrors = @{}
+$script:OpenCache = $null
+
+function Get-PeriodKey($r) { "$($r.Kind)|$($r.Start.ToString('yyyy-MM-dd'))" }
+function Get-DocJql { $d = [string]$script:S.DocumentationJql; if (-not $d) { $d = 'summary ~ "documentation"' }; $d }
+function ConvertFrom-IsoTime([string]$s) { [datetime]::Parse($s, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() }
+function Format-JqlTime([datetime]$t) { "`"$($t.ToString('yyyy/MM/dd HH:mm'))`"" }
+
+function Restore-PeriodCache {
+    $script:PeriodCache = @{}
+    if (-not (Test-Path $ProgressCachePath)) { return }
+    try {
+        foreach ($e in @(Get-Content -Raw -Encoding UTF8 $ProgressCachePath | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_ })) {
+            if ($e.Closed -and [string]$e.DocJql -eq (Get-DocJql)) { $script:PeriodCache[[string]$e.Key] = $e }
+        }
+    }
+    catch { Write-Log "Could not read the progress cache: $($_.Exception.Message)" }
+}
+
+function Save-PeriodCache {
+    try {
+        $keep = @($script:PeriodCache.Values | Where-Object { $_.Closed -and -not @($_.Failed).Count } | Sort-Object { [string]$_.At } -Descending | Select-Object -First 80)
+        ConvertTo-Json -InputObject $keep -Depth 6 -Compress | Set-Content -Encoding UTF8 $ProgressCachePath
+    }
+    catch { Write-Log "Could not save the progress cache: $($_.Exception.Message)" }
+}
+
+# the searches for one tab's period and the period before it
+function Get-PeriodJobs($r) {
+    $a = Format-JqlTime $r.PrevStart; $pe = Format-JqlTime $r.PrevEnd; $s = Format-JqlTime $r.Start; $b = Format-JqlTime $r.End
+    $doc = Get-DocJql
+    @(
+        @{ Id = 'created'; Kind = 'jql'; Fields = @('created'); Query = "reporter = currentUser() AND created >= $a AND created < $b" }
+        @{ Id = 'resolved'; Kind = 'jql'; Fields = @('created', 'resolutiondate', 'duedate'); Query = "assignee = currentUser() AND resolved >= $a AND resolved < $b" }
+        @{ Id = 'doccreated'; Kind = 'jql'; Fields = @('created'); Query = "reporter = currentUser() AND ($doc) AND created >= $a AND created < $b" }
+        @{ Id = 'docdone'; Kind = 'jql'; Fields = @('resolutiondate'); Query = "assignee = currentUser() AND ($doc) AND resolved >= $a AND resolved < $b" }
+        @{ Id = 'assignedCur'; Kind = 'jql'; Fields = @('created'); Query = "(assignee CHANGED TO currentUser() DURING ($s, $b)) OR (assignee = currentUser() AND created >= $s AND created < $b)" }
+        @{ Id = 'assignedPrev'; Kind = 'jql'; Fields = @('created'); Query = "(assignee CHANGED TO currentUser() DURING ($a, $pe)) OR (assignee = currentUser() AND created >= $a AND created < $pe)" }
+        @{ Id = 'pagesCur'; Kind = 'cql'; Query = "type = page AND creator = currentUser() AND created >= $s AND created < $b" }
+        @{ Id = 'pagesPrev'; Kind = 'cql'; Query = "type = page AND creator = currentUser() AND created >= $a AND created < $pe" }
+    )
+}
+
+# keeps only what the numbers need from the answers, as text
+function ConvertTo-PeriodData($res, $r) {
+    $iso = { param($s) if ($s) { (ConvertFrom-JiraTime ([string]$s)).ToString('o') } else { '' } }
+    $failed = @($res.Keys | Where-Object { $res[$_].Error })
+    foreach ($k in $failed) { Write-Log "Progress search '$k' failed: $($res[$k].Error)" }
+    [ordered]@{
+        Key = Get-PeriodKey $r; Kind = $r.Kind; Closed = (-not $r.IsCurrent); At = (Get-Date).ToString('o'); DocJql = Get-DocJql
+        Start = $r.Start.ToString('o'); End = $r.End.ToString('o'); PrevStart = $r.PrevStart.ToString('o'); PrevEnd = $r.PrevEnd.ToString('o')
+        Created    = @($res['created'].Issues | ForEach-Object { & $iso $_.fields.created })
+        Resolved   = @($res['resolved'].Issues | ForEach-Object { [ordered]@{ Key = [string]$_.key; Created = (& $iso $_.fields.created); Resolved = (& $iso $_.fields.resolutiondate); Due = [string]$_.fields.duedate } })
+        DocCreated = @($res['doccreated'].Issues | ForEach-Object { & $iso $_.fields.created })
+        DocDone    = @($res['docdone'].Issues | ForEach-Object { & $iso $_.fields.resolutiondate })
+        AssignedCur = $res['assignedCur'].Count; AssignedPrev = $res['assignedPrev'].Count
+        PagesCur = $res['pagesCur'].Count; PagesPrev = $res['pagesPrev'].Count
+        Failed = $failed
+    }
+}
+
+# asks for a period unless what we have is still good
+function Request-PeriodData($r, [switch]$Force) {
+    if ($null -eq $script:PeriodCache) { Restore-PeriodCache }
+    $key = Get-PeriodKey $r
+    $e = $script:PeriodCache[$key]
+    $fresh = $e -and -not $Force -and [string]$e.DocJql -eq (Get-DocJql) -and ($e.Closed -or ((Get-Date) - (ConvertFrom-IsoTime $e.At)).TotalMinutes -lt $CurrentPeriodMinutes)
+    if ($fresh -or (Test-BackgroundBusy 'period' $key)) { return }
+    $script:PeriodErrors.Remove($key)
+    [void](Start-Background 'period' 'search' @(Get-PeriodJobs $r) @{ Key = $key; Range = $r })
+}
+
+function Complete-PeriodFetch($res, [string]$err, $ctx) {
+    if ($err -or -not $res) { $script:PeriodErrors[$ctx.Key] = $(if ($err) { $err } else { 'no answer' }); Write-Log "Progress failed: $err" }
+    else {
+        if ($null -eq $script:PeriodCache) { Restore-PeriodCache }
+        $d = ConvertTo-PeriodData $res $ctx.Range
+        $script:PeriodCache[$ctx.Key] = $d
+        if ($d.Closed -and -not @($d.Failed).Count) { Save-PeriodCache }
+    }
+    Update-HubTab $ctx.Range.Kind
+}
+
+# open tickets right now (shared by both progress tabs)
+function Request-OpenData([switch]$Force) {
+    if ($script:OpenCache -and -not $Force -and ((Get-Date) - $script:OpenCache.At).TotalMinutes -lt $CurrentPeriodMinutes) { return }
+    if (Test-BackgroundBusy 'open') { return }
+    [void](Start-Background 'open' 'search' @(@{ Id = 'open'; Kind = 'jql'; Fields = @('summary', 'created', 'duedate'); Query = 'assignee = currentUser() AND statusCategory != Done ORDER BY created ASC' }) @{ Key = 'open' })
+}
+
+function Complete-OpenFetch($res, [string]$err) {
+    $o = if ($res) { $res['open'] } else { $null }
+    if ($err -or -not $o -or $null -eq $o.Count) { Write-Log "Open tickets search failed: $err $($o.Error)" }
+    else {
+        $today = (Get-Date).Date
+        $iss = @($o.Issues)
+        $script:OpenCache = @{
+            At = Get-Date; Count = $iss.Count
+            Overdue = @($iss | Where-Object { $_.fields.duedate -and ([datetime][string]$_.fields.duedate).Date -lt $today }).Count
+            Oldest = @($iss | Select-Object -First 3 | ForEach-Object { @{ Key = [string]$_.key; Summary = [string]$_.fields.summary; Days = [int]((Get-Date) - (ConvertFrom-JiraTime ([string]$_.fields.created))).TotalDays } })
+        }
+    }
+    Update-HubTab 'week'; Update-HubTab 'month'
+}
+
+# the numbers for this period ('Cur') or the one before ('Prev')
+function Get-PeriodStats($d, [string]$Which) {
+    $a = ConvertFrom-IsoTime $(if ($Which -eq 'Cur') { $d.Start } else { $d.PrevStart })
+    $b = ConvertFrom-IsoTime $(if ($Which -eq 'Cur') { $d.End } else { $d.PrevEnd })
+    $in = { param($s) if ($s) { $t = ConvertFrom-IsoTime $s; ($t -ge $a) -and ($t -lt $b) } else { $false } }
+    $failed = @($d.Failed)
+    $res = @($d.Resolved | Where-Object { $_ -and (& $in $_.Resolved) })
+    $withDue = @($res | Where-Object { $_.Due })
+    $onTime = @($withDue | Where-Object { (ConvertFrom-IsoTime $_.Resolved).Date -le ([datetime]$_.Due).Date })
+    $days = @($res | Where-Object { $_.Created } | ForEach-Object { ((ConvertFrom-IsoTime $_.Resolved) - (ConvertFrom-IsoTime $_.Created)).TotalDays })
+    $byDay = @{}
+    foreach ($i in $res) { $dd = (ConvertFrom-IsoTime $i.Resolved).Date; $byDay[$dd] = 1 + [int]$byDay[$dd] }
+    $docT = if ($failed -contains 'doccreated') { $null } else { @($d.DocCreated | Where-Object { & $in $_ }).Count }
+    $pages = if ($Which -eq 'Cur') { $d.PagesCur } else { $d.PagesPrev }
+    $focus = Get-FocusMinutes $a $b
+    [pscustomobject]@{
+        Start = $a; End = $b
+        Created  = $(if ($failed -contains 'created') { $null } else { @($d.Created | Where-Object { & $in $_ }).Count })
+        Assigned = $(if ($Which -eq 'Cur') { $d.AssignedCur } else { $d.AssignedPrev })
+        Resolved = $(if ($failed -contains 'resolved') { $null } else { $res.Count })
+        DocTickets = $docT; Pages = $pages; PagesError = ($null -eq $pages)
+        DocsCreated = $(if ($null -ne $docT) { [int]$docT + [int]$pages } else { $null })
+        DocsDone = $(if ($failed -contains 'docdone') { $null } else { @($d.DocDone | Where-Object { & $in $_ }).Count })
+        OnTimeOf = $withDue.Count; OnTime = $onTime.Count
+        OnTimePct = $(if ($withDue.Count) { [int][Math]::Round(100.0 * $onTime.Count / $withDue.Count) } else { $null })
+        AvgDays = $(if ($days.Count) { [Math]::Round(($days | Measure-Object -Average).Average, 1) } else { $null })
+        ByDay = $byDay; FocusMinutes = $focus.Minutes; FocusSessions = $focus.Sessions
+    }
+}
+
+# ---------------------------------------------------------------- the tabbed window (added 2026-12-21, 1.4.0)
+# Daily brief | My weekly progress | My monthly progress. Only the tab in view is drawn and loads its data; a tab is
+# drawn again only when what it shows has changed (Get-HubSignature).
+$HubTabs = @(@{ Id = 'brief'; Text = 'Daily brief' }, @{ Id = 'week'; Text = 'My weekly progress' }, @{ Id = 'month'; Text = 'My monthly progress' })
+$HubW = 680; $HubH = 730
+$BriefFreshMinutes = 10
+$script:Hub = $null
+
+function Test-HubOpen { [bool]($script:Hub -and $script:Hub.Form -and -not $script:Hub.Form.IsDisposed) }
+
+# opens the window (or brings it forward) on a tab
+function Show-Hub([string]$Tab = 'brief') {
+    if (-not (Test-JiraToken)) { Show-SignInWindow 'This window needs your Jira sign-in.'; return }
+    if (-not (Test-HubOpen)) { New-HubForm }
+    Select-HubTab $Tab
+    $f = $script:Hub.Form
+    if ($f.WindowState -eq 'Minimized') { $f.WindowState = 'Normal' }
+    $f.Show(); $f.Activate()
+}
+
+function New-HubForm {
+    $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    $W = $HubW; $H = [Math]::Min($HubH, $wa.Height - 40)
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true
+    $f.Text = $AppName; $f.BackColor = $script:P.Back; $f.Size = New-Object Drawing.Size $W, $H; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.Control -and $evt.KeyCode -eq 'Tab') {
+                $ids = @($HubTabs | ForEach-Object { $_.Id }); $i = [array]::IndexOf($ids, $script:Hub.Tab)
+                Select-HubTab $ids[($i + $(if ($evt.Shift) { 2 } else { 1 })) % $ids.Count]; $evt.SuppressKeyPress = $true
+            } })
+    $hub = @{ Form = $f; Tab = ''; Panels = @{}; Heads = @{}; Drawn = @{}; Offset = @{ week = 0; month = 0 }; W = $W; H = $H }
+    $script:Hub = $hub
+    # the tabs: the one in view is bright with a line under it
+    $x = 20
+    foreach ($t in $HubTabs) {
+        $l = New-CardLabel $t.Text (Get-UiFont Semibold 10) ($script:P.Muted)
+        $tw = [Windows.Forms.TextRenderer]::MeasureText($t.Text, $l.Font).Width + 10
+        $l.SetBounds($x, 14, $tw, 28); $l.TextAlign = 'MiddleCenter'; $l.Cursor = 'Hand'; $l.Tag = $t.Id
+        $l.add_Click({ Select-HubTab $this.Tag })
+        $u = New-Object Windows.Forms.Panel; $u.SetBounds($x, 43, $tw, 3); $u.BackColor = $script:P.Accent; $u.Visible = $false
+        $hub.Heads[$t.Id] = @{ Label = $l; Line = $u }
+        $f.Controls.AddRange(@($l, $u))
+        $x += $tw + 14
+    }
+    $close = New-CloseCircle { $this.FindForm().Close() }; $close.SetBounds($W - 34, 18, 20, 20); $close.Visible = $true
+    $sep = New-Object Windows.Forms.Panel; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, 46, $W, 1)
+    $f.Controls.AddRange(@($close, $sep))
+    foreach ($t in $HubTabs) {
+        $p = New-Object Windows.Forms.Panel; $p.SetBounds(1, 47, $W - 2, $H - 48); $p.BackColor = $script:P.Back; $p.Visible = $false
+        $hub.Panels[$t.Id] = $p; $f.Controls.Add($p)
+    }
+    Register-WindowDrag $f @()   # drag by the empty strip at the top
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $W $H $CardRadius)
+    $f.add_FormClosed({ $script:Hub = $null })
+}
+
+function Select-HubTab([string]$Id) {
+    if (-not (Test-HubOpen)) { return }
+    $hub = $script:Hub; $hub.Tab = $Id
+    foreach ($t in $HubTabs) {
+        $on = $t.Id -eq $Id; $hd = $hub.Heads[$t.Id]
+        $hd.Label.ForeColor = $(if ($on) { $script:P.Title } else { $script:P.Muted }); $hd.Line.Visible = $on
+        $hub.Panels[$t.Id].Visible = $on
+    }
+    Update-HubTab $Id -Load
+}
+
+# what a tab shows; when it hasn't changed, the tab isn't drawn again
+function Get-HubSignature([string]$Id) {
+    if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')" }
+    $r = Get-PeriodRange $Id $script:Hub.Offset[$Id]; $key = Get-PeriodKey $r
+    $e = if ($script:PeriodCache) { $script:PeriodCache[$key] } else { $null }
+    "$key|$(if ($e) { $e.At })|$($script:PeriodErrors[$key])|$(Test-BackgroundBusy 'period' $key)|$(if ($script:OpenCache) { $script:OpenCache.At })|$(Test-BackgroundBusy 'open')"
+}
+
+# draws a tab if it is the one in view; -Load also asks for its data when it is missing or old
+function Update-HubTab([string]$Id, [switch]$Load, [switch]$Force) {
+    if (-not (Test-HubOpen) -or $script:Hub.Tab -ne $Id) { return }
+    $hub = $script:Hub
+    if ($Load -or $Force) {
+        if ($Id -eq 'brief') {
+            if ($Force -or -not $script:BriefingAt -or ((Get-Date) - $script:BriefingAt).TotalMinutes -ge $BriefFreshMinutes) { [void](Start-BriefingFetch '') }
+        }
+        else { Request-PeriodData (Get-PeriodRange $Id $hub.Offset[$Id]) -Force:$Force; Request-OpenData -Force:$Force }
+    }
+    $sig = Get-HubSignature $Id
+    if ($hub.Drawn[$Id] -eq $sig) { return }
+    $hub.Drawn[$Id] = $sig
+    $p = $hub.Panels[$Id]
+    $p.SuspendLayout()
+    foreach ($c in @($p.Controls)) { $p.Controls.Remove($c); $c.Dispose() }
+    try { if ($Id -eq 'brief') { Write-BriefTab $p } else { Write-ProgressTab $p $Id } }
+    catch { Write-Log "Drawing the $Id tab failed: $($_.Exception.Message)" }
+    $p.ResumeLayout()
+    $p.Invalidate()
+}
+
+function Move-HubPeriod([string]$Id, [int]$By) {
+    $script:Hub.Offset[$Id] = [Math]::Min(0, $script:Hub.Offset[$Id] + $By)
+    Update-HubTab $Id -Load
+}
+
+# a theme change or a new next step: draw the window again, same tab and periods
+function Reset-Hub {
+    if (-not (Test-HubOpen)) { return }
+    $tab = $script:Hub.Tab; $off = $script:Hub.Offset; $loc = $script:Hub.Form.Location
+    $script:Hub.Form.Close()
+    New-HubForm
+    $script:Hub.Offset = $off; $script:Hub.Form.StartPosition = 'Manual'; $script:Hub.Form.Location = $loc
+    Select-HubTab $tab
+    $script:Hub.Form.Show()
+}
+
+function New-HubFooter($p, [string]$status, [scriptblock]$OnRefresh, [int]$y, [int]$StatusW = 0) {
+    $W = $p.Width
+    $line = New-Object Windows.Forms.Label; $line.BackColor = $script:P.Sep; $line.SetBounds(0, $y, $W, 1)
+    if (-not $StatusW) { $StatusW = $W - 160 }
+    $st = New-CardLabel $status (Get-UiFont Text 8.5) ($script:P.Muted); $st.SetBounds(20, $y + 10, $StatusW, 32)
+    $ref = New-PillButton 'Refresh' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 20 - 96) ($y + 10) 96 30
+    $ref.Tag.OnRefresh = $OnRefresh
+    $ref.add_Click({ & $this.Tag.OnRefresh })
+    $p.Controls.AddRange(@($line, $st, $ref))
+}
+
+# ---- Daily brief tab: the morning briefing, in the window
+function Write-BriefTab($p) {
+    $W = $p.Width; $pad = 20
+    $rows = $script:BriefingRows
+    $busy = Test-BackgroundBusy 'brief'
+    $hello = if ((Get-Date).Hour -lt 12) { 'Good morning' } elseif ((Get-Date).Hour -lt 17) { 'Good afternoon' } else { 'Good evening' }
+    $title = New-CardLabel "$hello $Dot your open tickets for $((Get-Date).ToString('dddd, MMMM d'))" (Get-UiFont Semibold 12) ($script:P.Text)
+    $title.SetBounds($pad, 14, $W - 2 * $pad, 26)
+    $p.Controls.Add($title)
+    $y = 46
+    $footY = $p.Height - 52
+    if ($null -eq $rows) {
+        $msg = if ($busy) { 'Loading your open tickets from Jira...' } elseif ($script:BriefError) { "Couldn't load your tickets: $($script:BriefError)" } else { 'Not loaded yet.' }
+        $l = New-CardLabel $msg (Get-UiFont Text 10) ($script:P.Muted); $l.SetBounds($pad, $y + 10, $W - 2 * $pad, 44); $p.Controls.Add($l)
+    }
+    else {
+        $sumLines = @(Get-BriefingSummary $rows)
+        $bold = Get-UiFont Semibold 9.5; $norm = Get-UiFont Text 9.5
+        for ($i = 0; $i -lt $sumLines.Count; $i++) {
+            $font = if ($i -eq 0) { $bold } else { $norm }
+            $h = Measure-TextHeight $sumLines[$i] $font ($W - 2 * $pad)
+            $l = New-CardLabel $sumLines[$i] $font $(if ($i -eq 0) { $script:P.Text } else { $script:P.Sum2 })
+            $l.SetBounds($pad, $y, $W - 2 * $pad, $h); $p.Controls.Add($l); $y += $h + 2
+        }
+        $y += 8
+        $sep = New-Object Windows.Forms.Label; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $p.Controls.Add($sep); $y += 1
+        $bl = New-BriefingList $rows ($W + 2) ($footY - $y)
+        $bl.Panel.Location = New-Object Drawing.Point 0, $y
+        $p.Controls.Add($bl.Panel)
+        $p.Tag = $bl.Tip   # keeps the tooltips alive with the tab
+    }
+    $status = if ($busy -and $null -ne $rows) { 'Updating from Jira...' }
+    elseif ($script:BriefError) { "Last try failed: $($script:BriefError)" }
+    elseif ($script:BriefingAt) { "Updated $($script:BriefingAt.ToString('h:mm tt')) $Dot left bar = priority $Dot label = due date $Dot click a ticket to open it" }
+    else { '' }
+    New-HubFooter $p $status { $script:Hub.Drawn['brief'] = ''; [void](Start-BriefingFetch ''); Update-HubTab 'brief' } $footY ($W - 20 - 96 - 150 - 30)
+    $jql = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($script:S.BriefingJql + ' ORDER BY duedate ASC, priority DESC')
+    $all = New-CardLabel 'Open list in Jira' (Get-UiFont Semibold 9) $script:P.Link
+    $all.TextAlign = 'MiddleRight'; $all.SetBounds($W - 20 - 96 - 150, $footY + 10, 140, 30); $all.Cursor = 'Hand'; $all.Tag = $jql
+    $all.add_Click({ Open-Url $this.Tag })
+    $p.Controls.Add($all)
+}
+
+# ---- My weekly / monthly progress tab
+function Write-ProgressTab($p, [string]$Kind) {
+    $W = $p.Width; $hub = $script:Hub
+    $r = Get-PeriodRange $Kind $hub.Offset[$Kind]; $key = Get-PeriodKey $r
+    $d = if ($script:PeriodCache) { $script:PeriodCache[$key] } else { $null }
+    $busy = Test-BackgroundBusy 'period' $key
+    $green = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(48, 209, 88) } else { [Drawing.Color]::FromArgb(36, 138, 61) }
+    $red = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(255, 105, 97) } else { [Drawing.Color]::FromArgb(215, 0, 21) }
+
+    # < period >
+    $y = 12
+    $back = New-PillButton $Prev $script:P.Pill $script:P.ButtonText (Get-UiFont Semibold 12) 20 ($y + 8) 30 30
+    $back.Tag.Kind = $Kind; $back.add_Click({ Move-HubPeriod $this.Tag.Kind -1 })
+    $lab = New-CardLabel $r.Label (Get-UiFont Semibold 13) ($script:P.Title); $lab.TextAlign = 'MiddleCenter'; $lab.SetBounds(60, $y, $W - 120, 26)
+    $dl = New-CardLabel "$($r.Dates) $Dot arrows compare with $($r.PrevDates)" (Get-UiFont Text 9) ($script:P.Muted); $dl.TextAlign = 'MiddleCenter'; $dl.SetBounds(60, $y + 26, $W - 120, 18)
+    $p.Controls.AddRange(@($back, $lab, $dl))
+    if ($r.Offset -lt 0) {
+        $fwd = New-PillButton $Next $script:P.Pill $script:P.ButtonText (Get-UiFont Semibold 12) ($W - 50) ($y + 8) 30 30
+        $fwd.Tag.Kind = $Kind; $fwd.add_Click({ Move-HubPeriod $this.Tag.Kind 1 })
+        $p.Controls.Add($fwd)
+    }
+    $y = 60
+    $line = New-Object Windows.Forms.Label; $line.BackColor = $script:P.Sep; $line.SetBounds(20, $y, $W - 40, 1); $p.Controls.Add($line)
+    $y += 8
+
+    $st = if ($d) { Get-PeriodStats $d 'Cur' } else { $null }
+    $pv = if ($d) { Get-PeriodStats $d 'Prev' } else { $null }
+    $doc = Get-DocJql
+    $rows = @(
+        @{ Name = 'Tickets created'; Hint = 'you reported'; Get = { param($s) $s.Created }; Good = 0; Jql = { param($j, $k) "reporter = currentUser() AND created >= $j AND created < $k" } }
+        @{ Name = 'Tickets assigned'; Hint = 'to you'; Get = { param($s) $s.Assigned }; Good = 0; Jql = { param($j, $k) "(assignee CHANGED TO currentUser() DURING ($j, $k)) OR (assignee = currentUser() AND created >= $j AND created < $k)" } }
+        @{ Name = 'Tickets resolved'; Hint = 'by you'; Get = { param($s) $s.Resolved }; Good = 1; Jql = { param($j, $k) "assignee = currentUser() AND resolved >= $j AND resolved < $k" } }
+        @{ Name = 'Documentation created'; Hint = 'tickets you opened + Confluence pages'; Get = { param($s) $s.DocsCreated }; Good = 1; Sub = { param($s) "$($s.DocTickets) ticket$(if ($s.DocTickets -ne 1) { 's' }) $Dot $(if ($s.PagesError) { 'pages n/a' } else { "$($s.Pages) page$(if ($s.Pages -ne 1) { 's' })" })" }; Jql = { param($j, $k) "reporter = currentUser() AND ($doc) AND created >= $j AND created < $k" } }
+        @{ Name = 'Documentation completed'; Hint = 'documentation tickets resolved'; Get = { param($s) $s.DocsDone }; Good = 1; Jql = { param($j, $k) "assignee = currentUser() AND ($doc) AND resolved >= $j AND resolved < $k" } }
+        @{ Name = 'On time'; Hint = 'resolved by the due date'; Get = { param($s) $s.OnTimePct }; Fmt = { param($v) "$v%" }; Good = 1; Sub = { param($s) if ($s.OnTimeOf) { "$($s.OnTime) of $($s.OnTimeOf) with a due date" } else { 'no due dates' } } }
+        @{ Name = 'Avg. days to resolve'; Hint = 'created to resolved'; Get = { param($s) $s.AvgDays }; Good = -1 }
+        @{ Name = 'Focus time'; Hint = 'Focus mode sessions'; Get = { param($s) $s.FocusMinutes }; Fmt = { param($v) Format-Minutes $v }; Good = 1; Sub = { param($s) "$($s.FocusSessions) session$(if ($s.FocusSessions -ne 1) { 's' })" } }
+    )
+    $vx = 290; $cx = 400
+    foreach ($row in $rows) {
+        $nl = New-CardLabel $row.Name (Get-UiFont Semibold 10) ($script:P.Text); $nl.SetBounds(20, $y + 3, 260, 20)
+        $hl = New-CardLabel $row.Hint (Get-UiFont Text 8.5) ($script:P.Muted); $hl.SetBounds(20, $y + 23, 260, 16)
+        $p.Controls.AddRange(@($nl, $hl))
+        $v = if ($st) { & $row.Get $st } else { $null }
+        $txt = if (-not $st) { '...' } elseif ($null -eq $v) { $EnDash } elseif ($row.Fmt) { & $row.Fmt $v } else { "$v" }
+        $vl = New-CardLabel $txt (Get-UiFont Semibold 16) ($script:P.Title); $vl.SetBounds($vx, $y - 1, 105, 30)
+        $p.Controls.Add($vl)
+        if ($st -and $row.Jql) {
+            $q = & $row.Jql (Format-JqlTime $st.Start) (Format-JqlTime $st.End)
+            $vl.Cursor = 'Hand'; $vl.Tag = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($q)
+            $vl.add_Click({ Open-Url $this.Tag })
+        }
+        # the change from the period before, with what it was; green or red where up or down is good or bad
+        $pvv = if ($pv) { & $row.Get $pv } else { $null }
+        $dText = ''; $dColor = $script:P.Muted
+        if ($st -and $null -ne $v -and $null -ne $pvv) {
+            $was = if ($row.Fmt) { & $row.Fmt $pvv } else { "$pvv" }
+            $dlt = [double]$v - [double]$pvv
+            if ($dlt -eq 0) { $dText = "same as before ($was)" }
+            else {
+                $mag = switch ($row.Name) { 'Focus time' { Format-Minutes ([Math]::Abs($dlt)) } 'On time' { "$([Math]::Abs($dlt)) pts" } default { "$([Math]::Abs([Math]::Round($dlt, 1)))" } }
+                $dText = "$(if ($dlt -gt 0) { $Up } else { $Down }) $mag from $was"
+                if ($row.Good -ne 0) { $dColor = if ([Math]::Sign($dlt) -eq $row.Good) { $green } else { $red } }
+            }
+        }
+        $cl = New-CardLabel $dText (Get-UiFont Text 9) $dColor; $cl.SetBounds($cx, $y + 5, $W - $cx - 20, 18); $p.Controls.Add($cl)
+        $sub = if ($st -and $row.Sub) { & $row.Sub $st } else { '' }
+        if ($sub) { $sl = New-CardLabel $sub (Get-UiFont Text 8.5) ($script:P.Muted); $sl.SetBounds($cx, $y + 23, $W - $cx - 20, 16); $p.Controls.Add($sl) }
+        $y += 46
+    }
+
+    # resolved each day, and right now
+    $line2 = New-Object Windows.Forms.Label; $line2.BackColor = $script:P.Sep; $line2.SetBounds(20, $y + 2, $W - 40, 1); $p.Controls.Add($line2)
+    $y += 14
+    $ch = New-CardLabel 'Resolved each day' (Get-UiFont Semibold 10) ($script:P.Title); $ch.SetBounds(20, $y, 300, 20); $p.Controls.Add($ch)
+    $rn = New-CardLabel 'Right now' (Get-UiFont Semibold 10) ($script:P.Title); $rn.SetBounds(380, $y, 200, 20); $p.Controls.Add($rn)
+    $y += 26
+    $nDays = if ($Kind -eq 'week') { 7 } else { [DateTime]::DaysInMonth($r.Start.Year, $r.Start.Month) }
+    $chart = New-Object Windows.Forms.Panel; $chart.SetBounds(20, $y, 340, 100); $chart.BackColor = $script:P.Back
+    $chart.Tag = @{ Stats = $st; Start = $r.Start; Days = $nDays; Accent = $script:P.Accent; Muted = $script:P.Muted; Faint = $script:P.Sep; Text = $script:P.Text }
+    $chart.add_Paint({ param($sender, $evt)
+            $t = $sender.Tag; $g = $evt.Graphics; $g.SmoothingMode = 'AntiAlias'
+            $font = Get-UiFont Text 8; $n = $t.Days; $base = 76
+            $slot = [Math]::Floor(($sender.Width - 8) / $n); $bw = [Math]::Max(4, [int]($slot * $(if ($n -le 7) { 0.62 } else { 0.72 })))
+            $vals = @(for ($i = 0; $i -lt $n; $i++) { if ($t.Stats) { [int]$t.Stats.ByDay[$t.Start.AddDays($i)] } else { 0 } })
+            $max = [Math]::Max(1, ($vals | Measure-Object -Maximum).Maximum)
+            for ($i = 0; $i -lt $n; $i++) {
+                $x = 4 + $i * $slot + [int](($slot - $bw) / 2); $h = [int](54 * $vals[$i] / $max)
+                if ($vals[$i] -gt 0) {
+                    $hh = [Math]::Max(6, $h); $path = Get-RoundPath $bw $hh ([Math]::Min(3, [int]($bw / 2)))
+                    $mx = New-Object Drawing.Drawing2D.Matrix; $mx.Translate($x, $base - $hh); $path.Transform($mx)
+                    $g.FillPath((New-Object Drawing.SolidBrush $t.Accent), $path)
+                    if ($n -le 7 -or $vals[$i] -eq $max) { [Windows.Forms.TextRenderer]::DrawText($g, "$($vals[$i])", $font, (New-Object Drawing.Rectangle ($x - 8), ($base - $hh - 16), ($bw + 16), 14), $t.Text, [Windows.Forms.TextFormatFlags]'HorizontalCenter') }
+                }
+                $day = $t.Start.AddDays($i)
+                $lbl = if ($n -le 7) { $day.ToString('ddd').Substring(0, 2) } elseif ($day.Day -eq 1 -or $day.Day % 5 -eq 0) { "$($day.Day)" } else { '' }
+                if ($lbl) { [Windows.Forms.TextRenderer]::DrawText($g, $lbl, $font, (New-Object Drawing.Rectangle ($x - 10), ($base + 4), ($bw + 20), 16), $t.Muted, [Windows.Forms.TextFormatFlags]'HorizontalCenter') }
+            }
+            $g.DrawLine((New-Object Drawing.Pen $t.Faint), 0, $base, $sender.Width, $base) })
+    $p.Controls.Add($chart)
+
+    $rx = 380; $o = $script:OpenCache
+    if ($o) {
+        $ol = New-CardLabel "$($o.Count) open" (Get-UiFont Semibold 16) ($script:P.Title); $ol.SetBounds($rx, $y - 4, 110, 30)
+        $ol.Cursor = 'Hand'; $ol.Tag = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString('assignee = currentUser() AND statusCategory != Done ORDER BY duedate ASC')
+        $ol.add_Click({ Open-Url $this.Tag })
+        $od = New-CardLabel $(if ($o.Overdue) { "$($o.Overdue) overdue" } else { 'none overdue' }) (Get-UiFont Text 9) $(if ($o.Overdue) { $red } else { $green }); $od.SetBounds($rx + 112, $y + 4, 150, 18)
+        $p.Controls.AddRange(@($ol, $od))
+        $oy = $y + 30
+        $old = New-CardLabel 'Oldest open:' (Get-UiFont Text 8.5) ($script:P.Muted); $old.SetBounds($rx, $oy, 200, 16); $p.Controls.Add($old); $oy += 17
+        foreach ($i in @($o.Oldest)) {
+            $t = Get-FitText "$($i.Key) $Dot $($i.Summary)" (Get-UiFont Text 9) ($W - $rx - 20 - 66)
+            $il = New-CardLabel $t (Get-UiFont Text 9) ($script:P.Link); $il.SetBounds($rx, $oy, $W - $rx - 20 - 62, 17); $il.Cursor = 'Hand'
+            $il.Tag = "https://$($script:S.JiraSite)/browse/$($i.Key)"; $il.add_Click({ Open-Url $this.Tag })
+            $al = New-CardLabel "$($i.Days) days" (Get-UiFont Text 8.5) ($script:P.Muted); $al.TextAlign = 'MiddleRight'; $al.SetBounds($W - 20 - 60, $oy, 60, 17)
+            $p.Controls.AddRange(@($il, $al)); $oy += 18
+        }
+    }
+    else { $ol = New-CardLabel '...' (Get-UiFont Semibold 16) ($script:P.Title); $ol.SetBounds($rx, $y - 4, 110, 30); $p.Controls.Add($ol) }
+    $y += 108
+
+    $err = $script:PeriodErrors[$key]
+    $status = if ($busy -and $d) { 'Updating from Jira and Confluence...' }
+    elseif ($busy) { 'Loading from Jira and Confluence...' }
+    elseif ($err) { "Couldn't load: $err" }
+    elseif ($d) {
+        $when = ConvertFrom-IsoTime $d.At
+        $whenText = if ($when.Date -eq (Get-Date).Date) { $when.ToString('h:mm tt') } else { $when.ToString('MMM d, h:mm tt') }
+        $kept = if ($d.Closed) { ' (a past period: kept until you Refresh)' } else { '' }
+        "Updated $whenText$kept $Dot click a number to see those tickets in Jira"
+    }
+    else { '' }
+    $p.AutoScroll = $true
+    New-HubFooter $p $status { $id = $script:Hub.Tab; Update-HubTab $id -Force } ([Math]::Max($y, $p.Height - 52))
+}
+
 
 # ---------------------------------------------------------------- windows
 # function Open-Url([string]$u) { if ($u) { Start-Process $u } }   # before 2026-12-17
@@ -2932,8 +3731,11 @@ $script:Tray.add_MouseDoubleClick({ Show-RecentWindow })
 
 $menu = New-Object Windows.Forms.ContextMenuStrip
 $miRecent = $menu.Items.Add('Recent updates...', $null, { Show-RecentWindow }); $miRecent.Font = New-Object Drawing.Font($miRecent.Font, [Drawing.FontStyle]::Bold)
-[void]$menu.Items.Add("Today's briefing...", $null, { [void](Show-Briefing -Manual) })
-[void]$menu.Items.Add('Your progress...', $null, { Show-ProgressWindow })   # 1.3.0
+# [void]$menu.Items.Add("Today's briefing...", $null, { [void](Show-Briefing -Manual) })   # before 2026-12-21
+# [void]$menu.Items.Add('Your progress...', $null, { Show-ProgressWindow })   # 1.3.0, before 2026-12-21
+# 1.4.0: one window with tabs (Daily brief, My weekly progress, My monthly progress)
+[void]$menu.Items.Add('Daily brief...', $null, { Show-Hub 'brief' })
+[void]$menu.Items.Add('My progress...', $null, { Show-Hub 'week' })
 [void]$menu.Items.Add('Your tickets...', $null, { Show-TicketsWindow })
 [void]$menu.Items.Add('Check now', $null, { Invoke-Check })
 [void]$menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards })
