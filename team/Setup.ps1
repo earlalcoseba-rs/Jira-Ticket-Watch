@@ -56,8 +56,11 @@ Write-Host "Installed to $install"
 
 
 Write-Step 'Starting it at sign-in...'
-& (Join-Path $install 'Install-Autostart.ps1') | Out-Null
+# & (Join-Path $install 'Install-Autostart.ps1') | Out-Null   # before 2026-12-21
+# Write-Host 'Done: it starts each time you sign in to Windows, and it is in the Start menu as "Jira Ticket Watch".'   # before 2026-12-21
+$auto = & (Join-Path $install 'Install-Autostart.ps1') | Out-String
 Write-Host 'Done: it starts each time you sign in to Windows, and it is in the Start menu as "Jira Ticket Watch".'
+if ($auto -match 'Could not add the Task Scheduler task') { Write-Host 'Note: Windows would not add the Task Scheduler task, so it starts from the Startup folder only. On some PCs that can take several minutes after sign-in.' -ForegroundColor Yellow }
 
 Write-Step 'Starting the app now...'
 Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$install\JiraTicketWatch.ps1`"" -WorkingDirectory $install

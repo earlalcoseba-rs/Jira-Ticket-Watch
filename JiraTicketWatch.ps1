@@ -109,7 +109,8 @@ $FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished fo
 # installed copies pick up the highest vX.Y.Z tag on GitHub (see "updates" below).
 # $AppVersion = '1.1.0'   # 2026-12-17: updates, sign-in window
 # $AppVersion = '1.2.0'   # 2026-12-17: Remind me later, Focus mode, next-step notes
-$AppVersion = '1.3.0'     # 2026-12-17: Your progress (week and month to date, past periods)
+# $AppVersion = '1.3.0'   # 2026-12-17: Your progress (week and month to date, past periods)
+$AppVersion = '1.3.1'     # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -2431,6 +2432,12 @@ function Show-SettingsWindow {
     $ui.Theme = New-SettingsCombo @('Light', 'Dark', 'Match Windows') $themeIndex 160
     $y = Add-SettingsRow $f 'Theme' $ui.Theme $y ''
 
+    # Start at sign-in (2026-12-21): the Startup-folder shortcut and the Task Scheduler task, on or off together
+    $y = Add-SettingsHeading $f 'Windows' ($y + 6)
+    $ui.AutostartWas = Test-AutostartOn
+    $ui.Autostart = New-SettingsCheck 'Start when I sign in to Windows' $ui.AutostartWas $cw
+    $y = Add-SettingsRow $f '' $ui.Autostart $y 'About 1 minute after you sign in'
+
     # Updates (2026-12-17)
     $y = Add-SettingsHeading $f 'Updates' ($y + 6)
     $ui.AutoUpdate = New-SettingsCheck 'Install updates automatically' ([bool]$S0.AutoUpdate) $cw
@@ -2490,6 +2497,30 @@ function Stop-CardOpacityPreview {
     foreach ($c in @($script:CardMap.Values)) { if ($c.Form -and -not $c.Form.IsDisposed) { $c.Form.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $o)) } }
 }
 
+# ---------------------------------------------------------------- start at sign-in (added 2026-12-21)
+# On = this copy's Startup-folder shortcut or its Task Scheduler task exists. Install-Autostart.ps1 (next to the app)
+# makes both, or removes both with -Remove, so Settings and the script always agree.
+function Test-AutostartOn {
+    $me = Join-Path $AppDir 'JiraTicketWatch.ps1'
+    $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'Jira Ticket Watch.lnk'
+    try { if ((Test-Path $lnk) -and ((New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments -like "*$me*")) { return $true } } catch { }
+    $t = Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue
+    [bool]($t -and @($t.Actions | Where-Object { $_.Arguments -like "*$me*" }).Count)
+}
+
+# turns it on or off; returns what went wrong, or nothing
+function Set-Autostart([bool]$On) {
+    $installer = Join-Path $AppDir 'Install-Autostart.ps1'
+    if (-not (Test-Path $installer)) { return "Install-Autostart.ps1 is missing from $AppDir" }
+    try {
+        $out = if ($On) { & $installer | Out-String } else { & $installer -Remove | Out-String }
+        Write-Log "Start at sign-in turned $(if ($On) { 'on' } else { 'off' })"
+        if ($On -and $out -match 'Could not add the Task Scheduler task') { Write-Log "Sign-in task not added; the Startup shortcut is on: $($out.Trim())" }
+        if ((Test-AutostartOn) -ne $On) { return "Windows didn't take the change to start at sign-in" }
+    }
+    catch { return "Could not change start at sign-in: $($_.Exception.Message)" }
+}
+
 function Save-SettingsWindow($f) {
     $ui = $f.Tag
     $projects = @(($ui.Projects.Text -split '[,;\s]+') | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ })
@@ -2509,6 +2540,12 @@ function Save-SettingsWindow($f) {
         BriefingWeekdaysOnly          = [bool]$ui.Weekdays.Checked
         Theme                         = @('light', 'dark', 'system')[$ui.Theme.SelectedIndex]
         AutoUpdate                    = [bool]$ui.AutoUpdate.Checked
+    }
+    # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
+    if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {
+        $problem = Set-Autostart ([bool]$ui.Autostart.Checked)
+        if ($problem) { $ui.Error.Text = $problem; return }
+        $ui.AutostartWas = [bool]$ui.Autostart.Checked
     }
     try {
         # only the settings on this form change; the rest of the file (sign-in, names, JQL) is kept as it is

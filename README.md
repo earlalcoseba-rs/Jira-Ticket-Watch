@@ -48,6 +48,9 @@ A small tray app that checks Jira every 30 seconds and shows a notification card
 - **Settings window** (since 2026-12-17; before, Settings opened `settings.json` in Notepad): sign-in (opens the sign-in window), projects to always include, names to ignore, @mentions, check interval, cards shown at once, card solidity, sound, briefing on/off, time and weekdays, theme. Save writes only those keys to `settings.json` and applies them at once; "Edit the settings file..." opens the raw file for the rest. `JiraTicketWatch.ps1 -ShowSettings` opens it in the running app.
 - **Re-send a missed notification:** `JiraTicketWatch.ps1 -Once -LookbackHours 2 -OnlyKey REP-1941`. **Sample card:** `JiraTicketWatch.ps1 -TestToast`.
 - **Start at sign-in:** run `Install-Autostart.ps1` once. Undo it with `Install-Autostart.ps1 -Remove`.
+  - Since 1.3.1 (2026-12-21) it makes two things: the Startup-folder shortcut and a Task Scheduler task, "Jira Ticket Watch", that starts the app 1 minute after sign-in. On this PC Windows starts startup programs one every 30 seconds and hadn't reached the Startup folder 10 minutes after sign-in; the task doesn't wait in that line. If both start it, the second copy sees the first and closes. `-Remove` takes away both, and keeps the Start menu entry.
+  - **Settings** > **Start when I sign in to Windows** turns both on or off (it runs `Install-Autostart.ps1`). It isn't stored in `settings.json`: the box shows whether this copy's shortcut or task exists.
+  - Installed copies that already start at sign-in get the task when they update to 1.3.1 (`Update-App.ps1` adds it if the Startup shortcut points at that copy). Uninstall removes it.
 
 ## Which updates count as yours
 Every check searches Jira for tickets updated since the last check that:

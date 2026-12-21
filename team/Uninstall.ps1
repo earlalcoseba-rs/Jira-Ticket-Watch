@@ -13,6 +13,9 @@ Start-Sleep -Seconds 1
 
 $name = 'Jira Ticket Watch.lnk'
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Startup')) $name), (Join-Path ([Environment]::GetFolderPath('Programs')) $name) -ErrorAction SilentlyContinue
+# 2026-12-21: and the Task Scheduler sign-in task, if it is this install's
+$task = Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue
+if ($task -and @($task.Actions | Where-Object { $_.Arguments -like "*$install*" }).Count) { Unregister-ScheduledTask -TaskName 'Jira Ticket Watch' -Confirm:$false -ErrorAction SilentlyContinue }
 Remove-Item $install -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'The app is stopped and removed. It will no longer start at sign-in.'
 

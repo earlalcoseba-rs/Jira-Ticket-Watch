@@ -19,7 +19,7 @@ It gets everything straight from Jira, so **Outlook doesn't need to be open** (o
 
 If Jira turns the sign-in down, the window says why and what to check. It's almost always a token made while signed in to a personal Atlassian account, a personal email, or a scoped token.
 
-That's it. The app runs now and every time you sign in to Windows. Look for the envelope icon in the system tray; it may be under the **^** arrow. After setup you can delete the unzipped folder.
+That's it. The app runs now and every time you sign in to Windows (about a minute after; turn this off or on in **Settings** > **Start when I sign in to Windows**). Look for the envelope icon in the system tray; it may be under the **^** arrow. After setup you can delete the unzipped folder.
 
 **Your token stays yours.** It's saved encrypted for your Windows login only, in `%LOCALAPPDATA%\JiraTicketWatch`. It's never in a shared or OneDrive folder, and it's never sent anywhere except Jira.
 

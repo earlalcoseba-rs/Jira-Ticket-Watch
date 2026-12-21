@@ -40,6 +40,23 @@ catch {
     Get-ChildItem $backup -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $Target -Force -ErrorAction SilentlyContinue }
 }
 
+# 2026-12-21: copies set to start at sign-in (Startup shortcut pointing here) also get the Task Scheduler task,
+# which Install-Autostart.ps1 adds since 1.3.1; Startup-folder programs can start very late on some PCs
+if ($ok) {
+    try {
+        $lnkPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Jira Ticket Watch.lnk'
+        $hasTask = Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue
+        if ((Test-Path $lnkPath) -and -not $hasTask -and (Test-Path (Join-Path $Target 'Install-Autostart.ps1'))) {
+            $lnkArgs = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath).Arguments
+            if ($lnkArgs -like "*$(Join-Path $Target 'JiraTicketWatch.ps1')*") {
+                & (Join-Path $Target 'Install-Autostart.ps1') | Out-Null
+                Write-UpdateLog 'Added the Task Scheduler sign-in task'
+            }
+        }
+    }
+    catch { Write-UpdateLog "Could not add the sign-in task: $($_.Exception.Message)" }
+}
+
 # start the app again (the new version, or the old one if the copy failed)
 Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$(Join-Path $Target 'JiraTicketWatch.ps1')`"" -WorkingDirectory $Target
 # the downloaded copy (update\vX.Y.Z) is cleared by the app on its next start
