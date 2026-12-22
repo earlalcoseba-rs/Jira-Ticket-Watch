@@ -38,10 +38,25 @@ param(
     [switch]$TestToast,         # show one sample notification and exit
     [string]$OnlyKey,           # with -Once: only this ticket, e.g. REP-1941 (re-sends a missed notification)
     [switch]$Briefing,          # open today's briefing in the running app; with -Once: print its rows instead
-    [switch]$ShowSettings       # open the settings window in the running app (2026-12-17)
+    [switch]$ShowSettings,      # open the settings window in the running app (2026-12-17)
+    [switch]$Auto               # started by Windows, not by you (2026-12-22): sign-in, and the check every 5 minutes that restarts it
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 2026-12-22 (1.4.1), auto-restart: the Task Scheduler task runs this with -Auto every 5 minutes. It ends here, before
+# anything is loaded, when the app is running, when you closed it with Exit during this Windows sign-in, or while an
+# update is copying files. (Task Scheduler's own "restart on failure" didn't bring the app back when tested.)
+function Get-SignInId { try { [string](& "$env:WINDIR\System32\whoami.exe" /logonid) } catch { '' } }   # new at each Windows sign-in
+if ($Auto) {
+    $autoMutex = $null
+    if ([Threading.Mutex]::TryOpenExisting('Local\ADH.JiraTicketWatch', [ref]$autoMutex)) { $autoMutex.Dispose(); return }
+    $autoClosed = Join-Path $env:LOCALAPPDATA 'JiraTicketWatch\closed.txt'
+    if ((Test-Path $autoClosed) -and ([string](Get-Content $autoClosed -TotalCount 1) -eq (Get-SignInId))) { return }
+    $autoUpdating = Get-Item (Join-Path $env:LOCALAPPDATA 'JiraTicketWatch\update\updating.txt') -ErrorAction SilentlyContinue
+    if ($autoUpdating -and $autoUpdating.LastWriteTime -gt (Get-Date).AddMinutes(-5)) { return }
+}
+
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBasic
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -104,6 +119,9 @@ $SnoozePath   = Join-Path $StateDir 'reminders.json'   # cards put away with Rem
 $FocusPath    = Join-Path $StateDir 'focus.json'       # a focus session in progress, and the updates it is holding
 $NotesPath    = Join-Path $StateDir 'next-steps.json'  # your next-step note per ticket
 $FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished focus session (for Your progress)
+# 2026-12-22 (1.4.1), auto-restart; both hold the id of the Windows sign-in
+$RunningPath  = Join-Path $StateDir 'running.txt'      # there while the app runs; still there at the next start = it stopped unexpectedly
+$ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't start it again until your next sign-in
 
 # 2026-12-17: the version, for updates. Raise it for each release, and tag the commit to match (v1.1.0 for '1.1.0');
 # installed copies pick up the highest vX.Y.Z tag on GitHub (see "updates" below).
@@ -111,7 +129,8 @@ $FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished fo
 # $AppVersion = '1.2.0'   # 2026-12-17: Remind me later, Focus mode, next-step notes
 # $AppVersion = '1.3.0'   # 2026-12-17: Your progress (week and month to date, past periods)
 # $AppVersion = '1.3.1'   # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
-$AppVersion = '1.4.0'     # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
+# $AppVersion = '1.4.0'   # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
+$AppVersion = '1.4.1'     # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -1029,6 +1048,8 @@ function New-NoteBox([string]$Text, [int]$x, [int]$y, [int]$w) {
 function Test-NextStepOpen { [bool]($script:NoteForm -and -not $script:NoteForm.IsDisposed) }
 
 function Show-NextStepWindow([string]$k) {
+    # 2026-12-22: already open for this ticket: bring it forward, so what you typed stays. Another ticket's window is replaced.
+    if ((Test-NextStepOpen) -and $script:NoteForm.Tag.Key -eq $k) { [void](Show-OpenWindow $script:NoteForm); return }
     if (Test-NextStepOpen) { $script:NoteForm.Close() }
     $W = 440; $cw = $W - 48
     $f = New-Object Windows.Forms.Form
@@ -3000,6 +3021,16 @@ function Open-Url([string]$u) {
 }
 
 
+# 2026-12-22 (1.4.1): brings an open window to the front, also when it is minimized or behind others.
+# Returns $false when it isn't open, so the caller makes it.
+function Show-OpenWindow($f) {
+    if (-not $f -or $f.IsDisposed) { return $false }
+    if ($f.WindowState -eq 'Minimized') { $f.WindowState = 'Normal' }
+    if (-not $f.Visible) { $f.Show() }
+    $f.BringToFront(); $f.Activate()
+    $true
+}
+
 function New-ListForm([string]$Title, [string[]]$Columns) {
     $f  = New-Object Windows.Forms.Form
     $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'CenterScreen'; $f.Icon = $script:AppIcon
@@ -3011,10 +3042,15 @@ function New-ListForm([string]$Title, [string[]]$Columns) {
     @{ Form = $f; List = $lv }
 }
 
-function Show-RecentWindow {
-    $ui = New-ListForm "$AppName - recent updates" @('Time:115', 'Ticket:95', 'From:120', 'What happened:250', 'Comment:380', 'Changes:200', 'Summary:240')
-    $ui.Form.Width = 1300
-    $lv = $ui.List
+# fills the list again if there are newer updates than it shows (2026-12-22, was part of Show-RecentWindow)
+function Update-RecentList {
+    $lv = $script:RecentList
+    if (-not $lv -or $lv.IsDisposed) { return }
+    $stamp = if (Test-Path $HistoryPath) { (Get-Item $HistoryPath).LastWriteTimeUtc.Ticks } else { 0 }
+    if ($lv.Tag -eq $stamp) { return }   # nothing new: keep your place in the list
+    $lv.Tag = $stamp
+    $lv.BeginUpdate()
+    $lv.Items.Clear()
     if (Test-Path $HistoryPath) {
         $rows = @(Import-Csv -Encoding UTF8 $HistoryPath)
         [array]::Reverse($rows)
@@ -3028,12 +3064,38 @@ function Show-RecentWindow {
             [void]$lv.Items.Add($it)
         }
     }
+    $lv.EndUpdate()
+}
+
+function Show-RecentWindow {
+    # 2026-12-22: one window only; before, every double-click opened another one
+    if ($script:RecentForm -and -not $script:RecentForm.IsDisposed) { Update-RecentList; [void](Show-OpenWindow $script:RecentForm); return }
+    $ui = New-ListForm "$AppName - recent updates" @('Time:115', 'Ticket:95', 'From:120', 'What happened:250', 'Comment:380', 'Changes:200', 'Summary:240')
+    $ui.Form.Width = 1300
+    $lv = $ui.List
+    <# before 2026-12-22: the rows were added here; now Update-RecentList does it, so an open window can be filled again
+    if (Test-Path $HistoryPath) {
+        $rows = @(Import-Csv -Encoding UTF8 $HistoryPath)
+        [array]::Reverse($rows)
+        foreach ($r in ($rows | Select-Object -First 300)) {
+            $it = New-Object Windows.Forms.ListViewItem ([string]$r.Time)
+            $oneLine = ([string]$r.Comment) -replace '\s*\r?\n\s*', ' / '
+            foreach ($v in @($r.Key, $r.From, $r.What, $oneLine, $r.Changes, $r.Summary)) { [void]$it.SubItems.Add([string]$v) }
+            # hover a row to read the whole comment
+            $tip = if ($r.Comment) { "$($r.Why)`n`n$($r.Comment)" } else { $r.Why }
+            $it.Tag = $r; $it.ToolTipText = $tip
+            [void]$lv.Items.Add($it)
+        }
+    }
+    #>
     $lv.ShowItemToolTips = $true
     $lv.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-Url $sender.SelectedItems[0].Tag.Url } })
     $script:RecentList = $lv
     $menu = New-Object Windows.Forms.ContextMenuStrip
     [void]$menu.Items.Add('Open ticket', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-Url $l.SelectedItems[0].Tag.Url } })
     $lv.ContextMenuStrip = $menu
+    $script:RecentForm = $ui.Form   # 2026-12-22
+    Update-RecentList
     $ui.Form.Show(); $ui.Form.Activate()
 }
 
@@ -3052,8 +3114,11 @@ function Update-TicketsList {
 }
 
 function Show-TicketsWindow {
+    # 2026-12-22: one window only, as with Recent updates
+    if ($script:TicketsForm -and -not $script:TicketsForm.IsDisposed) { Update-TicketsList; [void](Show-OpenWindow $script:TicketsForm); return }
     $ui = New-ListForm "$AppName - your tickets" @('Ticket:95', 'Why it is yours:190', 'Status:160', 'Summary:500')
     $script:TicketsList = $ui.List
+    $script:TicketsForm = $ui.Form   # 2026-12-22
     Update-TicketsList
 
     $bar = New-Object Windows.Forms.FlowLayoutPanel
@@ -3143,7 +3208,8 @@ function Add-SettingsRow($f, [string]$Label, $Ctl, [int]$y, [string]$Hint) {
 }
 
 function Show-SettingsWindow {
-    if (Test-SettingsOpen) { $script:SettingsForm.Activate(); return }
+    # if (Test-SettingsOpen) { $script:SettingsForm.Activate(); return }   # before 2026-12-22
+    if (Test-SettingsOpen) { [void](Show-OpenWindow $script:SettingsForm); return }
     $script:S = Get-Settings
     $S0 = $script:S
     $W = 560; $cw = $W - 224 - 24
@@ -3235,7 +3301,7 @@ function Show-SettingsWindow {
     $y = Add-SettingsHeading $f 'Windows' ($y + 6)
     $ui.AutostartWas = Test-AutostartOn
     $ui.Autostart = New-SettingsCheck 'Start when I sign in to Windows' $ui.AutostartWas $cw
-    $y = Add-SettingsRow $f '' $ui.Autostart $y 'About 1 minute after you sign in'
+    $y = Add-SettingsRow $f '' $ui.Autostart $y 'After about 1 minute. Also restarts it if it stops.'
 
     # Updates (2026-12-17)
     $y = Add-SettingsHeading $f 'Updates' ($y + 6)
@@ -3396,7 +3462,8 @@ function Register-WindowDrag($f, $controls) {
 
 # $Reason: one line on why it opened (for example "The briefing needs your Jira sign-in.")
 function Show-SignInWindow([string]$Reason) {
-    if (Test-SignInOpen) { $script:SignInForm.Activate(); return }
+    # if (Test-SignInOpen) { $script:SignInForm.Activate(); return }   # before 2026-12-22
+    if (Test-SignInOpen) { [void](Show-OpenWindow $script:SignInForm); return }
     if (Test-SettingsOpen) { $script:SettingsForm.Close() }
     $S0 = $script:S
     $W = 480; $cw = $W - 48
@@ -3588,6 +3655,7 @@ function Install-AppUpdate($latest) {
     Write-Log "Updating from $AppVersion to $($latest.Version)"
     Show-TrayMessage "Updating to version $($latest.Version)" "$AppName restarts in a few seconds. Your cards and settings stay."
     $a = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Source `"$src`" -Target `"$AppDir`" -WaitPid $PID -Version $($latest.Version) -StateDir `"$StateDir`""
+    Set-Content -Path (Join-Path $dir 'updating.txt') -Value $latest.Version -Encoding ASCII   # 2026-12-22: no auto-restart while files are copied; Update-App.ps1 removes it
     Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList $a -WorkingDirectory $dir
     Stop-App
 }
@@ -3640,6 +3708,14 @@ function Stop-App {
     if ($script:CardTimer) { $script:CardTimer.Stop() }
     if ($script:Tray) { $script:Tray.Visible = $false; $script:Tray.Dispose() }
     [Windows.Forms.Application]::Exit()
+}
+
+# Exit in the tray menu (2026-12-22): also remembers that you closed it, so the 5-minute check leaves it closed
+# until you start it yourself or sign in to Windows again
+function Exit-App {
+    try { Set-Content -Path $ClosedPath -Value (Get-SignInId) -Encoding ASCII } catch { Write-Log "Could not save that you chose Exit: $($_.Exception.Message)" }
+    Write-Log 'Closed with Exit'
+    Stop-App
 }
 
 # ================================================================ main
@@ -3713,10 +3789,18 @@ if ($Once) {
 # one copy at a time
 $created = $false
 $mutex = New-Object Threading.Mutex($true, "Local\$AppId", [ref]$created)
+if (-not $created -and $Auto) { return }   # 2026-12-22: the sign-in task and the Startup shortcut at the same moment: no message
 if (-not $created) { [Windows.Forms.MessageBox]::Show("$AppName is already running (look for its icon in the system tray).", $AppName) | Out-Null; return }
 $script:IsMainApp = $true
 
 Get-State
+# 2026-12-22: did the last run stop without Exit, an update or signing out? Note it, with the time of its last check
+$signInId = Get-SignInId
+if ((Test-Path $RunningPath) -and $signInId -and ([string](Get-Content $RunningPath -TotalCount 1) -eq $signInId)) {
+    Write-Log "The app had stopped unexpectedly$(if ($script:LastScanUtc) { " (last check $($script:LastScanUtc.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')))" }); $(if ($Auto) { 'restarted by the 5-minute check' } else { 'started again by hand' })"
+}
+if (Test-Path $ClosedPath) { Remove-Item $ClosedPath -Force -ErrorAction SilentlyContinue }
+try { Set-Content -Path $RunningPath -Value $signInId -Encoding ASCII } catch { }
 $nowUtc = (Get-Date).ToUniversalTime()
 if (-not $script:LastScanUtc) { $script:LastScanUtc = $nowUtc }                       # first run: start from now
 elseif (($nowUtc - $script:LastScanUtc).TotalHours -gt $S.CatchUpHours) { $script:LastScanUtc = $nowUtc.AddHours(-$S.CatchUpHours) }
@@ -3783,7 +3867,8 @@ $miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checke
 #         $script:Tray.Visible = $false; $script:Tray.Dispose()
 #         [Windows.Forms.Application]::Exit()
 #     })
-[void]$menu.Items.Add('Exit', $null, { Stop-App })
+# [void]$menu.Items.Add('Exit', $null, { Stop-App })   # before 2026-12-22
+[void]$menu.Items.Add('Exit', $null, { Exit-App })
 $script:Tray.ContextMenuStrip = $menu
 
 $script:Timer = New-Object Windows.Forms.Timer
@@ -3821,5 +3906,6 @@ $script:Timer.Start()
 if ($script:CardTimer) { $script:CardTimer.Start() }
 [Windows.Forms.Application]::Run()
 
+Remove-Item $RunningPath -Force -ErrorAction SilentlyContinue   # 2026-12-22: it closed normally
 $mutex.ReleaseMutex()
 Write-Log 'Stopped'

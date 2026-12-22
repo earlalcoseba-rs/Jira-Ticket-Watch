@@ -67,7 +67,7 @@ Right-click the envelope icon:
 - **Focus**, **Reminders** (see above), **Pause notifications**.
 - **Theme:** Light, Dark or Match Windows.
 - **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, the theme and updates. Changes apply when you click **Save**, except **Card solidity**: the cards change as you drag it (a sample card shows if none are open). **Edit the settings file…** at the bottom opens the raw file for anything else.
-- **Open Jira**, **Exit**.
+- **Open Jira**, **Exit**. After Exit the app stays closed until you start it or sign in to Windows again. If it ever stops by itself, it starts again within 5 minutes (as long as **Start when I sign in to Windows** is on in Settings).
 
 To see a sample card, run:
 ```

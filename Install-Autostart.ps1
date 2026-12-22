@@ -5,6 +5,8 @@
   Some PCs start Startup-folder programs late or not at all (one every 30 seconds, after everything else);
   the task doesn't wait in that line. If both start it, the second copy sees the first one and closes.
   If the task can't be made (a company policy, say), the Startup shortcut still works on its own.
+  2026-12-22: the task also looks every 5 minutes whether the app is still running, and starts it again if it stopped
+  by itself. If you closed it with Exit, it stays closed until you start it or sign in again (see -Auto in the app).
   Undo:  powershell -ExecutionPolicy Bypass -File Install-Autostart.ps1 -Remove
 #>
 param([switch]$Remove)
@@ -35,6 +37,7 @@ foreach ($path in @($startup, $menu)) {
     $lnk = $sh.CreateShortcut($path)
     $lnk.TargetPath       = "$env:WINDIR\System32\conhost.exe"
     $lnk.Arguments        = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$script`""
+    if ($path -eq $startup) { $lnk.Arguments += ' -Auto' }   # 2026-12-22: no "already running" message when the task was first
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.IconLocation     = "$env:WINDIR\System32\shell32.dll,156"
     $lnk.Description      = 'Notifies you when Jira emails arrive about your tickets'
@@ -45,13 +48,17 @@ foreach ($path in @($startup, $menu)) {
 $taskNote = ''
 try {
     $user    = "$env:USERDOMAIN\$env:USERNAME"
-    $action  = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\conhost.exe" -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$script`"" -WorkingDirectory $PSScriptRoot
+    # 2026-12-22: added -Auto
+    $action  = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\conhost.exe" -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$script`" -Auto" -WorkingDirectory $PSScriptRoot
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT1M'
+    # 2026-12-22: the check every 5 minutes. While the app runs from this task, IgnoreNew below makes it cost nothing.
+    $check   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
     $set     = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
     $princ   = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask -TaskName $taskName -Description 'Starts Jira Ticket Watch 1 minute after you sign in' -Action $action -Trigger $trigger -Settings $set -Principal $princ -Force -ErrorAction Stop | Out-Null
-    $taskNote = "`n  Task Scheduler: $taskName (1 minute after sign-in)"
+    # Register-ScheduledTask ... -Description 'Starts Jira Ticket Watch 1 minute after you sign in' -Trigger $trigger ...   # before 2026-12-22
+    Register-ScheduledTask -TaskName $taskName -Description 'Starts Jira Ticket Watch 1 minute after you sign in, and again within 5 minutes if it stops by itself' -Action $action -Trigger $trigger, $check -Settings $set -Principal $princ -Force -ErrorAction Stop | Out-Null
+    $taskNote = "`n  Task Scheduler: $taskName (1 minute after sign-in; restarts it if it stops)"
 }
 catch { $taskNote = "`n  (Could not add the Task Scheduler task: $($_.Exception.Message). The Startup shortcut still starts it.)" }
 

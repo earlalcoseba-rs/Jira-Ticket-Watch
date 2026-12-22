@@ -23,6 +23,11 @@ Get-ChildItem -Path $PSScriptRoot -Recurse -File | Unblock-File -ErrorAction Sil
 
 
 Write-Step 'Installing the app...'
+# 2026-12-22: pause its sign-in task first, or its 5-minute check could start the app while files are copied
+# (Install-Autostart.ps1, below, makes the task again)
+Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue |
+    Where-Object { @($_.Actions | Where-Object { $_.Arguments -like "*$install*" }).Count } |
+    Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
 # stop an older copy of the app (yours, from a previous setup) so its files can be replaced
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Where-Object { $_.CommandLine -like "*$install*JiraTicketWatch.ps1*" } |

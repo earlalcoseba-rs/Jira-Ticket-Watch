@@ -46,11 +46,15 @@ if ($ok) {
     try {
         $lnkPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Jira Ticket Watch.lnk'
         $hasTask = Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue
-        if ((Test-Path $lnkPath) -and -not $hasTask -and (Test-Path (Join-Path $Target 'Install-Autostart.ps1'))) {
+        # if ((Test-Path $lnkPath) -and -not $hasTask -and ...) {   # before 2026-12-22
+        # 2026-12-22 (1.4.1): a task from 1.3.1 or 1.4.0 has no -Auto and no 5-minute check; make it again with them
+        $oldTask = $hasTask -and @($hasTask.Actions | Where-Object { $_.Arguments -like "*$(Join-Path $Target 'JiraTicketWatch.ps1')*" -and $_.Arguments -notlike '* -Auto*' }).Count
+        if ((Test-Path $lnkPath) -and (-not $hasTask -or $oldTask) -and (Test-Path (Join-Path $Target 'Install-Autostart.ps1'))) {
             $lnkArgs = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath).Arguments
             if ($lnkArgs -like "*$(Join-Path $Target 'JiraTicketWatch.ps1')*") {
                 & (Join-Path $Target 'Install-Autostart.ps1') | Out-Null
-                Write-UpdateLog 'Added the Task Scheduler sign-in task'
+                # Write-UpdateLog 'Added the Task Scheduler sign-in task'   # before 2026-12-22
+                Write-UpdateLog $(if ($oldTask) { 'Sign-in task updated: it also restarts the app if it stops' } else { 'Added the Task Scheduler sign-in task' })
             }
         }
     }
@@ -58,5 +62,25 @@ if ($ok) {
 }
 
 # start the app again (the new version, or the old one if the copy failed)
-Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$(Join-Path $Target 'JiraTicketWatch.ps1')`"" -WorkingDirectory $Target
+# Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe ... -File JiraTicketWatch.ps1" -WorkingDirectory $Target   # before 2026-12-22
+# 2026-12-22: through the sign-in task if this copy has one, so its 5-minute check sees the app running; otherwise directly
+Remove-Item (Join-Path $StateDir 'update\updating.txt') -Force -ErrorAction SilentlyContinue
+$main = Join-Path $Target 'JiraTicketWatch.ps1'
+$started = $false
+try {
+    $task = Get-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction SilentlyContinue
+    if ($task -and @($task.Actions | Where-Object { $_.Arguments -like "*$main*" }).Count) {
+        Start-ScheduledTask -TaskName 'Jira Ticket Watch' -ErrorAction Stop
+        for ($i = 0; $i -lt 40 -and -not $started; $i++) {   # up to 20 seconds
+            Start-Sleep -Milliseconds 500
+            $m = $null
+            if ([Threading.Mutex]::TryOpenExisting('Local\ADH.JiraTicketWatch', [ref]$m)) { $m.Dispose(); $started = $true }
+        }
+    }
+}
+catch { Write-UpdateLog "The sign-in task could not start the app ($($_.Exception.Message)); starting it directly" }
+if (-not $started) {
+    $auto = if ((Get-Content -Raw $main) -match '\[switch\]\$Auto\b') { ' -Auto' } else { '' }   # a version put back may not know -Auto
+    Start-Process -FilePath "$env:WINDIR\System32\conhost.exe" -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File `"$main`"$auto" -WorkingDirectory $Target
+}
 # the downloaded copy (update\vX.Y.Z) is cleared by the app on its next start
