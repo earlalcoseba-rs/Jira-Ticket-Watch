@@ -49,7 +49,9 @@ If you use Output Messenger, the app can also show your unread chat messages. It
 - The card closes by itself once you read the message in Output Messenger. **Open chat** brings Output Messenger to the front.
 - **You need to be signed in to Output Messenger.** If you sign out of it or close it, the purple cards and the chat messages in the briefing and Recent updates are hidden within about a minute, and they come back when you sign in again.
 - **Suggested replies:** the card offers a few short replies, like "Sure, give me 5 minutes." Click one and it is copied and Output Messenger opens; paste it in the chat with Ctrl+V and send. They are ready-made replies chosen from the words of the message, so check that one fits before you send it.
-- The morning briefing lists who has unread messages for you, and **Recent updates** shows the messages in purple.
+- The morning briefing lists who has unread messages for you, and **Recent updates** shows the messages in purple. Every message you receive is listed there, also one you had already read in Output Messenger; a card pops up only for messages you have not read yet.
+- **Clear viewed chats:** the button at the bottom of Recent updates takes out the purple rows you have already read in Output Messenger. To have them leave by themselves, tick **Settings…** > **Output Messenger** > **Clear viewed chats from Recent updates**. Nothing is deleted in Output Messenger.
+- **Open chat** shows Output Messenger's window, also when it is minimized or closed to the tray. It cannot jump to one person's chat; pick the person there.
 - It only reads the messages Output Messenger has saved on your own PC. It doesn't send anything, and it needs no password.
 
 ## Staying on track

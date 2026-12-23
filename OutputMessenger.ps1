@@ -309,6 +309,111 @@ function Test-OmSignedIn {
     }
 }
 
+# ---------------------------------------------------------------- bringing Output Messenger to the front (added 2026-12-23, after 1.5.1)
+# "Open chat" used to ask Windows once to put Output Messenger's window in front, and only when .NET could name that
+# window. Closed to the tray (its window hidden) it has no such window, so the app started the program a second time
+# instead, which shows nothing. Now the window is looked for by its title, also when it is hidden or minimized, shown
+# again, and brought to the front; when Windows refuses that (it protects the window you are typing in), the app
+# asks once more through the window in front, and says so in the log if that fails too.
+# Output Messenger has no way to be told from outside WHICH chat to show (no link type, no command-line switch), so
+# this brings its window forward as it is.
+function Initialize-OmFront {
+    if ('JMW.OmFront' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+namespace JMW {
+    public static class OmFront {
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+        // The window of process pid whose title has titlePart in it and that belongs to no other window: one you
+        // can see first, else a minimized one, else a hidden one (closed to the tray). Zero when there is none.
+        public static IntPtr FindMainWindow(int pid, string titlePart) {
+            IntPtr shown = IntPtr.Zero, small = IntPtr.Zero, hidden = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr h, IntPtr l) {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if (p != (uint)pid || GetWindow(h, 4) != IntPtr.Zero) return true;   // 4 = the window that owns this one
+                StringBuilder t = new StringBuilder(256); GetWindowText(h, t, 256);
+                if (t.ToString().IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                StringBuilder c = new StringBuilder(256); GetClassName(h, c, 256);
+                string cls = c.ToString();
+                if (cls.IndexOf("BroadcastEventWindow") >= 0 || cls.IndexOf("GDI+") >= 0 || cls.IndexOf("tooltips") >= 0 || cls == "IME" || cls.StartsWith("MSCTF")) return true;
+                if (!IsWindowVisible(h)) { if (hidden == IntPtr.Zero) hidden = h; }
+                else if (IsIconic(h)) { if (small == IntPtr.Zero) small = h; }
+                else if (shown == IntPtr.Zero) shown = h;
+                return true;
+            }, IntPtr.Zero);
+            return shown != IntPtr.Zero ? shown : (small != IntPtr.Zero ? small : hidden);
+        }
+
+        public static bool IsInFront(IntPtr h) { return GetForegroundWindow() == h; }
+        public static bool IsShown(IntPtr h) { return IsWindowVisible(h) && !IsIconic(h); }
+
+        // shows the window if it is hidden or minimized and puts it in front; false when Windows kept it behind
+        public static bool BringToFront(IntPtr h) {
+            if (!IsWindowVisible(h)) ShowWindow(h, 5);   // 5 = show
+            if (IsIconic(h)) ShowWindow(h, 9);           // 9 = restore
+            SetForegroundWindow(h);
+            if (GetForegroundWindow() == h) return true;
+            // Windows said no: ask again as part of the window that is in front now
+            IntPtr fg = GetForegroundWindow(); uint p;
+            uint other = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out p) : 0;
+            uint me = GetCurrentThreadId();
+            if (other != 0 && other != me && AttachThreadInput(me, other, true)) {
+                try { BringWindowToTop(h); SetForegroundWindow(h); }
+                finally { AttachThreadInput(me, other, false); }
+            }
+            for (int i = 0; i < 10; i++) { if (GetForegroundWindow() == h) return true; System.Threading.Thread.Sleep(30); }
+            return false;
+        }
+    }
+}
+'@
+}
+
+# Brings Output Messenger's window to the front: 'front' when it is, 'behind' when Windows kept it behind another
+# window (its taskbar button flashes), 'none' when it has no window to show (not running).
+function Show-OmWindow([int[]]$ProcessIds = @(Get-OmProcessIds), [string]$Title = 'Output Messenger') {
+    Initialize-OmFront
+    foreach ($id in @($ProcessIds)) {
+        $h = [JMW.OmFront]::FindMainWindow($id, $Title)
+        if ($h -eq [IntPtr]::Zero) { continue }
+        if ([JMW.OmFront]::BringToFront($h)) { return 'front' }
+        return 'behind'
+    }
+    'none'
+}
+
+# ---------------------------------------------------------------- viewed chats (added 2026-12-23, after 1.5.1)
+# A chat row in Recent updates holds the ids of its messages (EntryId 'om:M202612:665,M202612:666'). It counts as
+# viewed once none of them is unread in Output Messenger any more. $Unread: the ids that are still unread, as keys.
+# A row with no message ids (a sample card) is never viewed, so nothing clears it by itself.
+function Test-OmEntryViewed([string]$EntryId, [hashtable]$Unread) {
+    $ids = @(Get-OmEventIds ([pscustomobject]@{ EntryId = $EntryId }))
+    if (-not $ids.Count) { return $false }
+    -not @($ids | Where-Object { $Unread -and $Unread[[string]$_] }).Count
+}
+
+# the EntryIds, among these, of the chat rows you have viewed (each once, in the order given)
+function Get-OmViewedEntryIds([string[]]$EntryIds, [hashtable]$Unread) {
+    $seen = @{}
+    @($EntryIds | Where-Object { $_ -and -not $seen[$_] -and (Test-OmEntryViewed $_ $Unread) } | ForEach-Object { $seen[$_] = $true; $_ })
+}
+
 # ---------------------------------------------------------------- suggested replies (added 2026-12-23)
 # Up to three short replies for a message, picked by simple rules from its words: no AI, nothing leaves this PC.
 # They are stock replies, so they fit the kind of message (a question, a call, thanks, a file...), not its details.

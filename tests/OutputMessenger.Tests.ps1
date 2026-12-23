@@ -369,3 +369,31 @@ Describe 'Reading a log' {
         (Test-Path $p.Log) | Should Be $false
     }
 }
+
+# 2026-12-23 (after 1.5.1): Clear viewed chats
+Describe 'Viewed chats' {
+    $unread = @{ 'M202612:12' = $true }
+    It 'is viewed when none of its messages is unread any more' {
+        Test-OmEntryViewed 'om:M202612:10,M202612:11' $unread | Should Be $true
+        Test-OmEntryViewed 'om:M202612:10' @{} | Should Be $true
+        Test-OmEntryViewed 'om:M202612:10' $null | Should Be $true
+    }
+    It 'is not viewed while one of its messages is unread' {
+        Test-OmEntryViewed 'om:M202612:11,M202612:12' $unread | Should Be $false
+        Test-OmEntryViewed 'om:M202612:12' $unread | Should Be $false
+    }
+    It 'never takes a row without message ids, or a ticket row, as viewed' {
+        Test-OmEntryViewed 'om:sample' @{} | Should Be $false
+        Test-OmEntryViewed 'om:' @{} | Should Be $false
+        Test-OmEntryViewed '10234' @{} | Should Be $false
+        Test-OmEntryViewed '' @{} | Should Be $false
+    }
+    It 'lists the viewed rows once each, in the order given' {
+        $ids = @('om:M202612:10', 'om:M202612:12', 'om:sample', 'om:M202612:13,M202612:14', 'om:M202612:10', '10234')
+        $v = @(Get-OmViewedEntryIds $ids $unread)
+        ($v -join ' | ') | Should Be 'om:M202612:10 | om:M202612:13,M202612:14'
+    }
+    It 'gives nothing for no rows' {
+        @(Get-OmViewedEntryIds @() @{}).Count | Should Be 0
+    }
+}

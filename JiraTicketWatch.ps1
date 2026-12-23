@@ -137,7 +137,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.4.0'   # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
 # $AppVersion = '1.4.1'   # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
 # $AppVersion = '1.5.0'   # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
-$AppVersion = '1.5.1'     # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
+# $AppVersion = '1.5.1'   # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
+$AppVersion = '1.5.2'     # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -207,6 +208,9 @@ $Defaults = [ordered]@{
     OutputMessenger               = $false    # unread messages as purple cards, in Recent updates and in the briefing
     OutputMessengerDays           = 14        # the briefing lists unread messages from this many days back
     OutputMessengerReplies        = $true     # suggested replies on the purple cards: click one to copy it (stock replies, no AI)
+    # 2026-12-23 (after 1.5.1): true = a chat leaves Recent updates by itself once you have viewed it in Output Messenger.
+    # false = every message you receive stays listed until you press Clear viewed chats in Recent updates.
+    OutputMessengerClearViewed    = $false
 }
 
 # Break tests, 2026-12-23: a value of the wrong kind in settings.json was taken as it came. "false" in quotes counted
@@ -220,7 +224,7 @@ $script:SettingsProblem = ''
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
     # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
     # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
@@ -516,6 +520,9 @@ function Get-State {
         if ($st.LastBriefing) { $script:LastBriefing = [string]$st.LastBriefing }
         if ($st.OmMark) { $script:OmMark = [string]$st.OmMark }   # 1.5.0: where the Output Messenger log had been read up to
         if ($st.OmLog) { $script:OmMarkLog = [string]$st.OmLog }  # 2026-12-23: the log that mark belongs to
+        # 2026-12-23 (after 1.5.1): the chat rows you cleared from Recent updates
+        $script:OmCleared = [ordered]@{}
+        foreach ($id in @($st.OmCleared)) { if ($id -is [string] -and $id.StartsWith('om:')) { $script:OmCleared[$id] = $true } }
     }
     catch {
         # the app starts as it does the first time; the unreadable file is kept next to it for a look
@@ -533,7 +540,10 @@ function Save-State {
     # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing }   # before 2026-12-23
     # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark }   # before the break tests (2026-12-23)
     # ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $StatePath
-    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark; OmLog = [string]$script:OmMarkLog }
+    # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark; OmLog = [string]$script:OmMarkLog }   # before Clear viewed chats (2026-12-23)
+    # OmCleared: the chat rows cleared from Recent updates, the newest 1,000 (the list shows 300 rows)
+    $cleared = @(); if ($script:OmCleared) { $cleared = @($script:OmCleared.Keys | Select-Object -Last 1000) }
+    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark; OmLog = [string]$script:OmMarkLog; OmCleared = $cleared }
     # 2026-12-23: written to a second file and then swapped in, so a stop halfway never leaves half a state.json
     $json = ConvertTo-Json -InputObject $o -Depth 4
     try {
@@ -1745,10 +1755,15 @@ function Get-OmRoomNames($p) {
 }
 
 # new messages become history rows and, in the tray app, purple cards
-function Send-OmNotifications($events) {
+# function Send-OmNotifications($events) {   # before 2026-12-23 (after 1.5.1)
+# 2026-12-23 (after 1.5.1): $cardEvents, when given, are the ones that also get a card (the messages you have not
+# viewed yet); every one of $events gets its row in Recent updates.
+function Send-OmNotifications($events, $cardEvents) {
     $events = @($events | Where-Object { $_ })
     if (-not $events.Count) { return }
     foreach ($e in $events) { Add-History $e }
+    if ($PSBoundParameters.ContainsKey('cardEvents')) { $events = @($cardEvents | Where-Object { $_ }) }
+    if (-not $events.Count) { return }
     if ($script:Paused -or -not $script:IsMainApp) { return }
     if ($script:S.NotificationStyle -eq 'toasts' -or -not $script:CardsAvailable) { return }
     if ($script:Focus) {
@@ -1823,16 +1838,43 @@ function Invoke-OmCheck {
         $res = Get-OmNewMessages $p ([string]$script:OmMark) $rooms $cut.Date
         if ($res.Reset) { Write-Log 'Output Messenger: its message log is not the one read before (cleared or replaced); starting from its newest message' }
         $script:OmMark = [string]$res.Mark
-        $new = @($res.Messages | Where-Object { $_.Unread -and $_.Time -ge $cut })
-        if ($new.Count) { Send-OmNotifications @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ }) }
+        # $new = @($res.Messages | Where-Object { $_.Unread -and $_.Time -ge $cut })   # before 2026-12-23 (after 1.5.1)
+        # if ($new.Count) { Send-OmNotifications @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ }) }
+        # 2026-12-23 (after 1.5.1): a message you viewed in Output Messenger before this check came round (the chat
+        # was open as it arrived, or you read it within the half minute) was passed over for good, so a conversation
+        # you were in never showed anywhere. Now every message you receive gets its row in Recent updates; a card is
+        # still shown only for the ones you have not viewed yet.
+        $got = @($res.Messages | Where-Object { $_.Time -ge $cut })
+        $new = @($got | Where-Object { $_.Unread })
+        if ($got.Count) {
+            $rowEvents = @(Group-OmConversation $got | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
+            $cardEvents = @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
+            Send-OmNotifications $rowEvents $cardEvents
+        }
         Close-ReadOmCards $p
         Update-OmUnread $p
+        if ($script:IsMainApp) { Update-RecentList }   # an open Recent updates window gets the new chat rows, and loses the viewed ones when that is turned on
         $script:OmProblem = ''
     }
     catch { Set-OmProblem "Output Messenger check failed: $($_.Exception.Message)" }
 }
 
 # brings Output Messenger's window to the front (or starts it)
+# 2026-12-23 (after 1.5.1): the window is now found and shown by Show-OmWindow in OutputMessenger.ps1, also when it is
+# hidden (closed to the tray) or Windows first refuses to put it in front; the function before that is kept below.
+function Open-OutputMessenger {
+    try {
+        $r = if ($script:OmLoaded) { Show-OmWindow } else { 'none' }
+        if ($r -eq 'front') { return }
+        if ($r -eq 'behind') { Write-Log 'Open chat: Windows kept Output Messenger behind the window in front (its taskbar button flashes); click it there'; return }
+        # not running: starting it shows it
+        $exe = if ($script:OmLoaded -and (Get-OmProgramDir)) { Join-Path (Get-OmProgramDir) 'OutputMessenger.exe' } else { '' }
+        if ($exe -and (Test-Path $exe)) { Start-Process $exe } else { Write-Log 'Open chat: Output Messenger is not running and was not found on this PC' }
+    }
+    catch { Write-Log "Could not open Output Messenger: $($_.Exception.Message)" }
+}
+
+<# before 2026-12-23 (after 1.5.1)
 function Open-OutputMessenger {
     try {
         if (-not ('JMW.OmWin' -as [type])) {
@@ -1853,6 +1895,62 @@ function Open-OutputMessenger {
         if ($exe -and (Test-Path $exe)) { Start-Process $exe }
     }
     catch { Write-Log "Could not open Output Messenger: $($_.Exception.Message)" }
+}
+#>
+
+# ---------------------------------------------------------------- Clear viewed chats (added 2026-12-23, after 1.5.1)
+# Every message you receive is a purple row in Recent updates. A row is "viewed" once you have read all its messages
+# in Output Messenger. Viewed rows leave the list when you press Clear viewed chats there (the rows you cleared are
+# remembered in state.json), or by themselves with OutputMessengerClearViewed turned on in Settings. Nothing is
+# removed from history.csv or from Output Messenger; the rows are only left out of the list.
+if ($null -eq $script:OmCleared) { $script:OmCleared = [ordered]@{} }
+
+function Test-OmAutoClear { (Test-OmOn) -and (ConvertTo-SettingFlag $script:S.OutputMessengerClearViewed $false) }
+
+# which of these chat rows (their EntryIds) are viewed: one question to Output Messenger's log for all of them
+function Get-OmViewedRows($p, [string[]]$EntryIds) {
+    $ids = @($EntryIds | ForEach-Object { Get-OmEventIds ([pscustomobject]@{ EntryId = $_ }) } | Select-Object -Unique)
+    if (-not $ids.Count) { return @() }
+    $unread = @{}
+    foreach ($id in @(Get-OmUnreadIds $p ([string[]]$ids))) { $unread[[string]$id] = $true }
+    @(Get-OmViewedEntryIds $EntryIds $unread)
+}
+
+# the chat rows Recent updates leaves out, as keys: the ones you cleared and, with the setting on, the viewed ones
+function Get-OmHiddenRows($rows) {
+    $hide = @{}
+    $om = @($rows | ForEach-Object { [string]$_.EntryId } | Where-Object { $_.StartsWith('om:') })
+    if (-not $om.Count) { return $hide }
+    foreach ($id in $om) { if ($script:OmCleared.Contains($id)) { $hide[$id] = $true } }
+    if ((Test-OmAutoClear) -and $script:OmPaths) {
+        try { foreach ($id in @(Get-OmViewedRows $script:OmPaths ([string[]]@($om | Where-Object { -not $hide[$_] })))) { $hide[[string]$id] = $true } }
+        catch { }   # the log is busy: the rows stay for now and go at the next check
+    }
+    $hide
+}
+
+# The Clear viewed chats button: returns the line shown next to it.
+function Clear-OmViewedChats {
+    if (-not (Test-OmOn)) { return 'Output Messenger is turned off in Settings.' }
+    if (Test-OmHidden) { return 'Sign in to Output Messenger first.' }
+    $p = Get-OmPaths
+    if (-not $p) { return 'Output Messenger''s messages could not be read on this PC.' }
+    try {
+        $rows = @(); if (Test-Path $HistoryPath) { $rows = @(Import-Csv -Encoding UTF8 $HistoryPath) }
+        $om = @($rows | ForEach-Object { [string]$_.EntryId } | Where-Object { $_.StartsWith('om:') -and -not $script:OmCleared.Contains($_) } | Select-Object -Unique)
+        $viewed = @(Get-OmViewedRows $p ([string[]]$om))
+    }
+    catch { return "Could not check which chats you have viewed: $($_.Exception.Message)" }
+    foreach ($id in $viewed) { $script:OmCleared[[string]$id] = $true }
+    $left = $om.Count - $viewed.Count
+    if ($viewed.Count) {
+        if ($script:LastScanUtc) { Save-State }
+        Write-Log "Cleared $($viewed.Count) viewed $(if ($viewed.Count -eq 1) { 'chat' } else { 'chats' }) from Recent updates"
+        Reset-OmRecentList
+    }
+    $what = if ($viewed.Count) { "Cleared $($viewed.Count) viewed $(if ($viewed.Count -eq 1) { 'chat' } else { 'chats' })." } else { 'No viewed chats to clear.' }
+    if ($left -gt 0) { $what += " $left not viewed yet $(if ($left -eq 1) { 'stays' } else { 'stay' })." }
+    $what
 }
 
 # a suggested reply was clicked on a card: it goes to the clipboard and Output Messenger comes to the front. The card
@@ -3563,6 +3661,43 @@ function New-ListForm([string]$Title, [string[]]$Columns) {
 }
 
 # fills the list again if there are newer updates than it shows (2026-12-22, was part of Show-RecentWindow)
+# 2026-12-23 (after 1.5.1): also when a chat row was cleared or, with OutputMessengerClearViewed on, has been viewed.
+# The history file is read again only when it has changed; an open window is looked at after every check.
+$script:RecentRows = @(); $script:RecentRowsStamp = -1
+function Update-RecentList {
+    $lv = $script:RecentList
+    if (-not $lv -or $lv.IsDisposed) { return }
+    $stamp = if (Test-Path $HistoryPath) { (Get-Item $HistoryPath).LastWriteTimeUtc.Ticks } else { 0 }
+    if ($script:RecentRowsStamp -ne $stamp) {
+        $all = @(); if ($stamp) { $all = @(Import-Csv -Encoding UTF8 $HistoryPath) }
+        [array]::Reverse($all)
+        $script:RecentRows = @($all | Select-Object -First 600); $script:RecentRowsStamp = $stamp
+    }
+    $rows = @($script:RecentRows)
+    $out = Test-OmHidden
+    $hide = if ($out) { @{} } else { Get-OmHiddenRows $rows }
+    $sig = "$stamp|$out|$((@($hide.Keys) | Sort-Object) -join ',')"
+    if ($lv.Tag -eq $sig) { return }   # nothing new: keep your place in the list
+    $lv.Tag = $sig
+    # signed out of Output Messenger, its rows are left out (they are back when you sign in)
+    if ($out) { $rows = @($rows | Where-Object { -not ([string]$_.EntryId).StartsWith('om:') }) }
+    elseif ($hide.Count) { $rows = @($rows | Where-Object { -not $hide[[string]$_.EntryId] }) }
+    $lv.BeginUpdate()
+    $lv.Items.Clear()
+    foreach ($r in ($rows | Select-Object -First 300)) {
+        $it = New-Object Windows.Forms.ListViewItem ([string]$r.Time)
+        $oneLine = ([string]$r.Comment) -replace '\s*\r?\n\s*', ' / '
+        foreach ($v in @($r.Key, $r.From, $r.What, $oneLine, $r.Changes, $r.Summary)) { [void]$it.SubItems.Add([string]$v) }
+        # hover a row to read the whole comment
+        $tip = if ($r.Comment) { "$($r.Why)`n`n$($r.Comment)" } else { $r.Why }
+        $it.Tag = $r; $it.ToolTipText = $tip
+        if (([string]$r.EntryId).StartsWith('om:')) { $it.ForeColor = $OmListColor }   # 1.5.0: Output Messenger rows are purple
+        [void]$lv.Items.Add($it)
+    }
+    $lv.EndUpdate()
+}
+
+<# before 2026-12-23 (after 1.5.1): the history file's time alone said whether the list was up to date
 function Update-RecentList {
     $lv = $script:RecentList
     if (-not $lv -or $lv.IsDisposed) { return }
@@ -3589,6 +3724,7 @@ function Update-RecentList {
     }
     $lv.EndUpdate()
 }
+#>
 
 # 1.5.0 (2026-12-23): a row opens its ticket in Jira, or Output Messenger for a chat message
 function Open-RecentRow($r) {
@@ -3624,6 +3760,24 @@ function Show-RecentWindow {
     # [void]$menu.Items.Add('Open ticket', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-Url $l.SelectedItems[0].Tag.Url } })   # before 2026-12-23
     [void]$menu.Items.Add('Open', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-RecentRow $l.SelectedItems[0].Tag } })
     $lv.ContextMenuStrip = $menu
+    # 2026-12-23 (after 1.5.1): Clear viewed chats, shown when Output Messenger is turned on in Settings. It takes the
+    # purple rows you have already viewed in Output Messenger out of this list; the line next to it says what it did.
+    if (Test-OmOn) {
+        $bar = New-Object Windows.Forms.Panel
+        $bar.Dock = 'Bottom'; $bar.Height = 40
+        $clear = New-Object Windows.Forms.Button
+        $clear.Text = 'Clear viewed chats'; $clear.SetBounds(8, 7, 150, 26)
+        $note = New-Object Windows.Forms.Label
+        $note.AutoSize = $true; $note.Left = 168; $note.Top = 12; $note.ForeColor = [Drawing.SystemColors]::GrayText
+        $note.Text = 'Takes the purple rows you have already viewed in Output Messenger out of this list.'
+        $tip = New-Object Windows.Forms.ToolTip
+        $tip.SetToolTip($clear, 'Chats you have not viewed yet stay. Nothing is deleted in Output Messenger.')
+        $clear.add_Click({ $t = Clear-OmViewedChats; if ($script:RecentNote -and -not $script:RecentNote.IsDisposed) { $script:RecentNote.Text = $t } })
+        $bar.Controls.Add($clear); $bar.Controls.Add($note)
+        $ui.Form.Controls.Add($bar)   # added after the list, so it takes the bottom edge and the list fills the rest
+        $script:RecentNote = $note
+        [void]$menu.Items.Add('Clear viewed chats', $null, { $t = Clear-OmViewedChats; if ($script:RecentNote -and -not $script:RecentNote.IsDisposed) { $script:RecentNote.Text = $t } })
+    }
     $script:RecentForm = $ui.Form   # 2026-12-22
     Update-RecentList
     $ui.Form.Show(); $ui.Form.Activate()
@@ -4020,6 +4174,9 @@ function Show-SettingsWindow {
     $ui.Om = New-SettingsCheck 'Show my unread Output Messenger messages' ([bool]$S0.OutputMessenger) $cw
     $omHint = if ($script:OmLoaded -and (Get-OmProgramDir)) { 'Shown only while you are signed in to Output Messenger.' } else { 'Output Messenger was not found on this PC.' }
     $y = Add-SettingsRow $pn '' $ui.Om $y $omHint
+    # 2026-12-23 (after 1.5.1): viewed chats leave Recent updates by themselves, or wait for Clear viewed chats
+    $ui.OmClear = New-SettingsCheck 'Clear viewed chats from Recent updates' ([bool]$S0.OutputMessengerClearViewed) $cw
+    $y = Add-SettingsRow $pn '' $ui.OmClear $y 'Off: they stay until you press Clear viewed chats.'
     $pn.Tag = $y
 
     # Appearance
@@ -4164,6 +4321,7 @@ function Save-SettingsWindow($f) {
         Theme                         = @('light', 'dark', 'system')[$ui.Theme.SelectedIndex]
         AutoUpdate                    = [bool]$ui.AutoUpdate.Checked
         OutputMessenger               = [bool]$ui.Om.Checked   # 1.5.0
+        OutputMessengerClearViewed    = [bool]$ui.OmClear.Checked   # 2026-12-23 (after 1.5.1)
     }
     # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
     if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {
