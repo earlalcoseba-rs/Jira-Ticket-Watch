@@ -19,6 +19,8 @@
 #>
 
 $OmKeyPrefix = 'OM:'   # a card's key for an Output Messenger conversation is OM:<name>, so it never looks like a ticket key
+$OmMaxText   = 4000    # the most of one message that is kept (2026-12-23)
+$OmNoSender  = 'Unknown sender'
 
 # ---------------------------------------------------------------- finding Output Messenger on this PC
 function Get-OmProgramDir {
@@ -65,24 +67,32 @@ function Initialize-OmSqlite([string]$CacheDir) {
 # one read-only query; the file is open only while it runs
 function Invoke-OmQuery([string]$Db, [string]$Sql, [hashtable]$Params = @{}) {
     $b = New-Object System.Data.SQLite.SQLiteConnectionStringBuilder
-    $b.DataSource = $Db; $b.ReadOnly = $true; $b.Pooling = $false; $b.BusyTimeout = 1000; $b.DefaultTimeout = 3
+    # $b.DataSource = $Db; $b.ReadOnly = $true; $b.Pooling = $false; $b.BusyTimeout = 1000; $b.DefaultTimeout = 3   # before the break tests (2026-12-23)
+    # Break tests, 2026-12-23: with the log locked by Output Messenger a check waited 6 seconds, and the app's windows
+    # froze for as long. Now a locked log is given up on within about half a second and read at the next check.
+    # FailIfMissing: a log that is gone is an error, never a new empty file.
+    $b.DataSource = $Db; $b.ReadOnly = $true; $b.Pooling = $false; $b.BusyTimeout = 300; $b.DefaultTimeout = 0; $b.FailIfMissing = $true
     $con = New-Object System.Data.SQLite.SQLiteConnection($b.ConnectionString)
     $rows = New-Object System.Collections.ArrayList
+    $cmd = $null; $r = $null
     try {
         $con.Open()
         $cmd = $con.CreateCommand(); $cmd.CommandText = $Sql
         foreach ($k in $Params.Keys) { [void]$cmd.Parameters.AddWithValue("@$k", $Params[$k]) }
         $r = $cmd.ExecuteReader()
-        try {
-            while ($r.Read()) {
-                $o = [ordered]@{}
-                for ($i = 0; $i -lt $r.FieldCount; $i++) { $v = $r.GetValue($i); if ($v -is [DBNull]) { $v = $null }; $o[$r.GetName($i)] = $v }
-                [void]$rows.Add([pscustomobject]$o)
-            }
+        while ($r.Read()) {
+            $o = [ordered]@{}
+            for ($i = 0; $i -lt $r.FieldCount; $i++) { $v = $r.GetValue($i); if ($v -is [DBNull]) { $v = $null }; $o[$r.GetName($i)] = $v }
+            [void]$rows.Add([pscustomobject]$o)
         }
-        finally { $r.Close() }
     }
-    finally { $con.Dispose() }
+    finally {
+        # Break tests, 2026-12-23: the command was never disposed, and until it is the library keeps the file open, so
+        # this app sat on Output Messenger's log between checks. Everything is closed here, in this order.
+        if ($r) { try { $r.Dispose() } catch { } }
+        if ($cmd) { try { $cmd.Dispose() } catch { } }
+        $con.Dispose()
+    }
     $rows.ToArray()
 }
 
@@ -124,7 +134,12 @@ function ConvertFrom-OmText([string]$m) {
         $t = $t -replace '(?i)<br\s*/?>|</p>|</div>', "`n" -replace '<[^>]+>', ''
         try { $t = [Net.WebUtility]::HtmlDecode($t) } catch { }
     }
-    $t.Trim()
+    # $t.Trim()   # before the break tests (2026-12-23)
+    # Break tests: a pasted document of hundreds of thousands of characters went whole into the card, cards.json and
+    # history.csv. The start of it is enough here; the whole message is in Output Messenger.
+    $t = $t.Trim()
+    if ($t.Length -gt $OmMaxText) { $t = $t.Substring(0, $OmMaxText).TrimEnd() + ' ...' }
+    $t
 }
 
 # one row of a month table -> a message. $Rooms: room key -> room name.
@@ -135,11 +150,19 @@ function ConvertTo-OmMessage($Row, [string]$Table, [hashtable]$Rooms) {
     if ([datetime]::TryParseExact($stamp, [string[]]@('yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd H:mm:ss', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) { $when = $parsed }
     $roomKey = [string]$Row.groupchat_key
     $isRoom = [bool]$roomKey
-    $from = ([string]$Row.from_name).Trim()
+    # $from = ([string]$Row.from_name).Trim()   # before the break tests (2026-12-23)
+    # Break tests: a row without a sender made a card with no name (key 'OM:'); a name is one line, and not endless
+    $from = (([string]$Row.from_name) -replace '\s+', ' ').Trim()
+    if (-not $from) { $from = $OmNoSender }
+    if ($from.Length -gt 80) { $from = $from.Substring(0, 77).TrimEnd() + '...' }
     $room = ''
-    if ($isRoom) { $room = if ($Rooms -and $Rooms[$roomKey]) { [string]$Rooms[$roomKey] } else { 'Group chat' } }
+    if ($isRoom) { $room = if ($Rooms -and $Rooms[$roomKey]) { ([string]$Rooms[$roomKey] -replace '\s+', ' ').Trim() } else { 'Group chat' } }
+    if ($room.Length -gt 80) { $room = $room.Substring(0, 77).TrimEnd() + '...' }
     $isFile = Test-OmFlag $Row.is_file
-    $text = if ($isFile -and $Row.file_name) { "[file] $([string]$Row.file_name)" } else { ConvertFrom-OmText ([string]$Row.message) }
+    $fileName = ([string]$Row.file_name -replace '\s+', ' ').Trim()
+    if ($fileName.Length -gt 200) { $fileName = $fileName.Substring(0, 197) + '...' }
+    # $text = if ($isFile -and $Row.file_name) { "[file] $([string]$Row.file_name)" } else { ConvertFrom-OmText ([string]$Row.message) }   # before 2026-12-23
+    $text = if ($isFile -and $fileName) { "[file] $fileName" } else { ConvertFrom-OmText ([string]$Row.message) }
     [pscustomobject]@{
         Id = "$Table`:$($Row.log_id)"; Table = $Table; LogId = [long]$Row.log_id; Time = $when
         Received = ([string]$Row.type -eq 'R'); Unread = (Test-OmFlag $Row.is_unread)
@@ -293,6 +316,7 @@ function Test-OmSignedIn {
 function Get-OmReplySuggestions([string]$Text) {
     $t = ([string]$Text).Trim() -replace '^\(re: ".*?"\)\s*', ''   # a reply: look at the reply, not at what it quotes
     if (-not $t) { return @() }
+    if ($t.Length -gt 1000) { $t = $t.Substring(0, 1000) }   # break tests, 2026-12-23: a 2 MB message took 7 seconds; its start says what kind it is
     $words = @($t -split '\s+' | Where-Object { $_ }).Count
     $q = $t.Contains('?')
     # a file
@@ -324,6 +348,28 @@ function Get-OmReplySuggestions([string]$Text) {
 # ---------------------------------------------------------------- reading the log
 $OmColumns = "log_id, cast(created_date as text) as d, cast(created_time as text) as t, type, from_name, message, is_unread, is_file, file_name, groupchat_key"
 
+# Break tests, 2026-12-23: a month table without one of the columns above (another Output Messenger version) made every
+# query fail, and the feature stopped. Now the columns the table has are looked up once: a missing optional one
+# (files, rooms) is read as empty, and a missing essential one is reported in plain words.
+$script:OmColumnCache = @{}
+function Get-OmColumnSql($Paths, [string]$Table) {
+    $key = "$($Paths.Log)|$Table"
+    if ($script:OmColumnCache[$key]) { return $script:OmColumnCache[$key] }
+    $have = @(Invoke-OmQuery $Paths.Log "pragma table_info(`"$Table`")" | ForEach-Object { [string]$_.name })
+    $need = @('log_id', 'created_date', 'created_time', 'type', 'from_name', 'message', 'is_unread' | Where-Object { $have -notcontains $_ })
+    if ($need.Count) { throw "Output Messenger's log has a layout this app does not know (table $Table has no $($need -join ', '))" }
+    $opt = @('is_file', 'file_name', 'groupchat_key' | ForEach-Object { if ($have -contains $_) { $_ } else { "null as $_" } })
+    $sql = "log_id, cast(created_date as text) as d, cast(created_time as text) as t, type, from_name, message, is_unread, $($opt -join ', ')"
+    $script:OmColumnCache[$key] = $sql
+    $sql
+}
+
+# the highest message number in a month table (0 for an empty one)
+function Get-OmMaxId($Paths, [string]$Table) {
+    $v = @(Invoke-OmQuery $Paths.Log "select coalesce(max(log_id), 0) as m from `"$Table`"")[0].m
+    [long]$v
+}
+
 # the month tables the log has, oldest first
 function Get-OmTables($Paths) {
     @(Invoke-OmQuery $Paths.Log "select name from sqlite_master where type = 'table' and name like 'M______'" | ForEach-Object { [string]$_.name } | Where-Object { Test-OmTableName $_ } | Sort-Object)
@@ -339,16 +385,24 @@ function Get-OmRooms($Paths) {
 
 # Everything written after $Mark ('M202612:648'). Returns @{ Mark = where the log ends now; Messages = the ones
 # you received }. With no mark yet it only says where the log ends, so the first run starts from now.
-function Get-OmNewMessages($Paths, [string]$Mark, [hashtable]$Rooms) {
+# Break tests, 2026-12-23:
+# - A mark that no longer fits the log (another account's log, a log that was cleared, a month that is not there) stayed
+#   as it was, so no new message was ever seen again. Now reading starts again from the end of the log (Reset = $true).
+# - $Since: messages from before that day are passed over without being read (the app shows nothing older than its
+#   catch-up time anyway), so a mark that is weeks behind is caught up in one check instead of 500 rows at a time.
+function Get-OmNewMessages($Paths, [string]$Mark, [hashtable]$Rooms, [datetime]$Since = [datetime]::MinValue) {
     $tables = @(Get-OmTables $Paths)
     $at = ConvertFrom-OmMark $Mark
     $out = New-Object System.Collections.ArrayList
-    if (-not $tables.Count) { return @{ Mark = $Mark; Messages = @() } }
-    if (-not $at) {
-        $last = $tables[-1]
-        $max = @(Invoke-OmQuery $Paths.Log "select coalesce(max(log_id), 0) as m from `"$last`"")[0].m
-        return @{ Mark = "$last`:$max"; Messages = @() }
+    if (-not $tables.Count) { return @{ Mark = $Mark; Messages = @(); Reset = $false } }
+    $last = $tables[-1]
+    $reset = $false
+    if ($at) {
+        if ($at.Table -gt $last) { $at = $null; $reset = $true }
+        elseif (($tables -contains $at.Table) -and $at.Id -gt (Get-OmMaxId $Paths $at.Table)) { $at = $null; $reset = $true }
     }
+    if (-not $at) { return @{ Mark = "$last`:$(Get-OmMaxId $Paths $last)"; Messages = @(); Reset = $reset } }
+    <# before the break tests (2026-12-23)
     $newMark = $Mark
     foreach ($t in @($tables | Where-Object { $_ -ge $at.Table })) {
         $after = if ($t -eq $at.Table) { $at.Id } else { 0 }
@@ -359,30 +413,55 @@ function Get-OmNewMessages($Paths, [string]$Mark, [hashtable]$Rooms) {
             if ($m.Received -and ($m.Text -or $m.IsFile)) { [void]$out.Add($m) }
         }
     }
-    @{ Mark = $newMark; Messages = $out.ToArray() }
+    #>
+    $newMark = $Mark
+    $day = if ($Since -gt [datetime]::MinValue) { $Since.ToString('yyyy-MM-dd') } else { '' }
+    foreach ($t in @($tables | Where-Object { $_ -ge $at.Table })) {
+        $after = if ($t -eq $at.Table) { $at.Id } else { 0 }
+        $max = Get-OmMaxId $Paths $t
+        if ($max -le $after) { continue }   # nothing new in this month
+        $where = 'log_id > @id'; $p = @{ id = $after }
+        if ($day) { $where += ' and created_date >= @d'; $p.d = $day }
+        $rows = @(Invoke-OmQuery $Paths.Log "select $(Get-OmColumnSql $Paths $t) from `"$t`" where $where order by log_id limit 500" $p)
+        $lastId = $after
+        foreach ($r in $rows) {
+            $m = ConvertTo-OmMessage $r $t $Rooms
+            $lastId = $m.LogId
+            if ($m.Received -and ($m.Text -or $m.IsFile)) { [void]$out.Add($m) }
+        }
+        if ($rows.Count -ge 500) { $newMark = "$t`:$lastId"; break }   # more than one check's worth: the rest next time, in order
+        $newMark = "$t`:$max"
+    }
+    @{ Mark = $newMark; Messages = $out.ToArray(); Reset = $false }
 }
 
 # the messages you received in the last $Days days and have not read yet
 function Get-OmUnread($Paths, [int]$Days, [hashtable]$Rooms) {
-    $since = (Get-Date).Date.AddDays(-[Math]::Max(0, $Days))
+    # $since = (Get-Date).Date.AddDays(-[Math]::Max(0, $Days))   # before the break tests (2026-12-23): a huge number of days was an error
+    $since = (Get-Date).Date.AddDays(-[Math]::Min(3650, [Math]::Max(0, $Days)))
     $first = Get-OmTableName $since
     $out = New-Object System.Collections.ArrayList
     foreach ($t in @(Get-OmTables $Paths | Where-Object { $_ -ge $first })) {
-        $rows = @(Invoke-OmQuery $Paths.Log "select $OmColumns from `"$t`" where type = 'R' and is_unread = 1 and created_date >= @d order by log_id limit 500" @{ d = $since.ToString('yyyy-MM-dd') })
+        $rows = @(Invoke-OmQuery $Paths.Log "select $(Get-OmColumnSql $Paths $t) from `"$t`" where type = 'R' and is_unread = 1 and created_date >= @d order by log_id limit 500" @{ d = $since.ToString('yyyy-MM-dd') })
         foreach ($r in $rows) { $m = ConvertTo-OmMessage $r $t $Rooms; if ($m.Text -or $m.IsFile) { [void]$out.Add($m) } }
     }
     $out.ToArray()
 }
 
-# how many of these messages ('M202612:645', ...) are still unread
-function Get-OmUnreadCount($Paths, [string[]]$Ids) {
-    $n = 0
+# which of these messages ('M202612:645', ...) are still unread: the ids, in one query per month however many cards
+# ask (2026-12-23; before, every open card cost two queries at every check)
+function Get-OmUnreadIds($Paths, [string[]]$Ids) {
+    $out = New-Object System.Collections.ArrayList
     $byTable = @{}
-    foreach ($id in @($Ids)) { if ($id -match '^(M\d{6}):(\d+)$') { if (-not $byTable[$Matches[1]]) { $byTable[$Matches[1]] = @() }; $byTable[$Matches[1]] += [long]$Matches[2] } }
+    foreach ($id in @($Ids)) { if ($id -match '^(M\d{6}):(\d+)$') { if (-not $byTable[$Matches[1]]) { $byTable[$Matches[1]] = New-Object System.Collections.ArrayList }; [void]$byTable[$Matches[1]].Add([long]$Matches[2]) } }
+    if (-not $byTable.Count) { return @() }
     $have = @(Get-OmTables $Paths)
     foreach ($t in $byTable.Keys) {
         if ($have -notcontains $t) { continue }
-        $n += [int]@(Invoke-OmQuery $Paths.Log "select count(*) as n from `"$t`" where is_unread = 1 and log_id in ($($byTable[$t] -join ','))")[0].n
+        foreach ($r in @(Invoke-OmQuery $Paths.Log "select log_id from `"$t`" where is_unread = 1 and log_id in ($($byTable[$t] -join ','))")) { [void]$out.Add("$t`:$($r.log_id)") }
     }
-    $n
+    $out.ToArray()
 }
+
+# how many of these messages are still unread
+function Get-OmUnreadCount($Paths, [string[]]$Ids) { @(Get-OmUnreadIds $Paths $Ids).Count }

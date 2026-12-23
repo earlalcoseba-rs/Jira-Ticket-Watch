@@ -126,3 +126,49 @@ Describe 'Get-ScanProblem' {
         Get-ScanProblem $err | Should Be 'Problem reaching Jira (retrying)'
     }
 }
+
+# 2026-12-23, after the break tests: settings.json values of the wrong kind
+Describe 'ConvertTo-SettingFlag' {
+    It 'keeps true and false' {
+        ConvertTo-SettingFlag $true | Should Be $true
+        ConvertTo-SettingFlag $false $true | Should Be $false
+    }
+    It 'reads "false" in quotes as false, not as some text' {
+        ConvertTo-SettingFlag 'false' $true | Should Be $false
+        ConvertTo-SettingFlag ' No ' $true | Should Be $false
+        ConvertTo-SettingFlag 'off' $true | Should Be $false
+        ConvertTo-SettingFlag '0' $true | Should Be $false
+        ConvertTo-SettingFlag 0 $true | Should Be $false
+    }
+    It 'reads true, yes, on and 1 as true' {
+        ConvertTo-SettingFlag 'TRUE' | Should Be $true
+        ConvertTo-SettingFlag 'yes' | Should Be $true
+        ConvertTo-SettingFlag 'on' | Should Be $true
+        ConvertTo-SettingFlag 1 | Should Be $true
+    }
+    It 'gives the built-in value for anything else' {
+        ConvertTo-SettingFlag $null $true | Should Be $true
+        ConvertTo-SettingFlag '' $true | Should Be $true
+        ConvertTo-SettingFlag 'maybe' $false | Should Be $false
+        ConvertTo-SettingFlag 'maybe' $true | Should Be $true
+    }
+}
+
+Describe 'ConvertTo-SettingNumber' {
+    It 'keeps a number' {
+        ConvertTo-SettingNumber 30 5 | Should Be 30
+        ConvertTo-SettingNumber 0.85 1 | Should Be 0.85
+    }
+    It 'takes a number in quotes' {
+        ConvertTo-SettingNumber '4' 5 | Should Be 4
+        ConvertTo-SettingNumber ' 0.5 ' 1 | Should Be 0.5
+        ConvertTo-SettingNumber '-3' 5 | Should Be -3
+    }
+    It 'gives the built-in value for a word, nothing, or a list' {
+        ConvertTo-SettingNumber 'fast' 30 | Should Be 30
+        ConvertTo-SettingNumber '' 30 | Should Be 30
+        ConvertTo-SettingNumber $null 12 | Should Be 12
+        ConvertTo-SettingNumber @(1, 2) 12 | Should Be 12
+        ConvertTo-SettingNumber 'NaN' 12 | Should Be 12
+    }
+}

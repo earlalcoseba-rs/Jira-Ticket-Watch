@@ -42,6 +42,8 @@ param(
     [string]$OnlyKey,           # with -Once: only this ticket, e.g. REP-1941 (re-sends a missed notification)
     [switch]$Briefing,          # open today's briefing in the running app; with -Once: print its rows instead
     [switch]$ShowSettings,      # open the settings window in the running app (2026-12-17)
+    [switch]$ClearCache,        # have the running app clear its cache, as Clear cache in its tray menu does (2026-12-23)
+    [switch]$ClearMemory,       # have the running app give back memory, as Clear memory in its tray menu does (2026-12-23)
     [switch]$Auto               # started by Windows, not by you (2026-12-22): sign-in, and the check every 5 minutes that restarts it
 )
 
@@ -206,12 +208,35 @@ $Defaults = [ordered]@{
     OutputMessengerReplies        = $true     # suggested replies on the purple cards: click one to copy it (stock replies, no AI)
 }
 
+# Break tests, 2026-12-23: a value of the wrong kind in settings.json was taken as it came. "false" in quotes counted
+# as true (any text does), which turned Output Messenger ON for someone who had written it off; a word where a number
+# goes stopped the check that used it. Get-Settings now makes every true/false and number setting the kind it should be,
+# and falls back to the built-in value when it cannot tell.
+# ConvertTo-SettingFlag and ConvertTo-SettingNumber are in JiraEvents.ps1 (tested by tests\JiraEvents.Tests.ps1).
+
+$script:SettingsProblem = ''
+
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
     $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
+    # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
+    # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
+    $file = $null; $unreadable = ''
     if (Test-Path $SettingsPath) {
-        $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
+        try { $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json } catch { $unreadable = $_.Exception.Message }
+        if (-not $unreadable -and ($null -eq $file -or $file -isnot [pscustomobject])) { $unreadable = 'it is empty or is not a list of settings' }
+    }
+    if ($unreadable) {
+        if ($unreadable.Length -gt 160) { $unreadable = $unreadable.Substring(0, 157) + '...' }
+        if ($script:SettingsProblem -ne $unreadable) { Write-Log "settings.json could not be read ($unreadable). Using the $(if ($script:S) { 'settings read last' } else { 'built-in settings' }) until it is fixed; the file is left as it is."; $script:SettingsProblem = $unreadable }
+        if ($script:S) { return $script:S }
+    }
+    elseif (Test-Path $SettingsPath) {
+    # if (Test-Path $SettingsPath) {   # before 2026-12-23
+        # $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
+        if ($script:SettingsProblem) { Write-Log 'settings.json can be read again'; $script:SettingsProblem = '' }
         foreach ($p in $file.PSObject.Properties) { if (-not $p.Name.StartsWith('_')) { $s[$p.Name] = $p.Value } }
         # a settings file made by Set-JiraToken (or an older version) gets the settings it is missing, so they can be found and edited
         $missing = @($Defaults.Keys | Where-Object { -not $file.PSObject.Properties[$_] })
@@ -226,6 +251,12 @@ function Get-Settings {
         $out = [ordered]@{ _help = $help }
         foreach ($k in $Defaults.Keys) { $out[$k] = $Defaults[$k] }
         ConvertTo-Json -InputObject $out -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+    }
+    # 2026-12-23: every true/false and number setting is made the kind it should be (see ConvertTo-SettingFlag)
+    foreach ($k in @($Defaults.Keys)) {
+        $d = $Defaults[$k]
+        if ($d -is [bool]) { $s[$k] = ConvertTo-SettingFlag $s[$k] $d }
+        elseif ($d -is [int] -or $d -is [double]) { $s[$k] = ConvertTo-SettingNumber $s[$k] $d }
     }
     $s.AlwaysIncludeProjects = @($s.AlwaysIncludeProjects)
     $s.IgnoreActors          = @($s.IgnoreActors)
@@ -464,12 +495,33 @@ function Get-CommentText($e, [int]$Max = 0) {
 function Get-State {
     $script:Shown = @{}
     $script:LastScanUtc = $null
+    <# before the break tests (2026-12-23): a state.json that was cut off (the PC lost power while it was being
+       written) or otherwise unreadable was an error here, and the app could not start at all until the file was deleted
     if (Test-Path $StatePath) {
         $st = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
         if ($st.LastScanUtc) { $script:LastScanUtc = ([datetime]::Parse($st.LastScanUtc, $null, 'RoundtripKind')).ToUniversalTime() }
         if ($st.Shown) { foreach ($p in $st.Shown.PSObject.Properties) { $script:Shown[$p.Name] = $p.Value } }
         if ($st.LastBriefing) { $script:LastBriefing = [string]$st.LastBriefing }
         if ($st.OmMark) { $script:OmMark = [string]$st.OmMark }   # 1.5.0: where the Output Messenger log had been read up to
+    }
+    #>
+    if (-not (Test-Path $StatePath)) { return }
+    try {
+        $st = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
+        if ($null -eq $st) { return }
+        if ($st -isnot [pscustomobject]) { throw 'it is not a list of values' }
+        if ($st.LastScanUtc) { $script:LastScanUtc = ([datetime]::Parse([string]$st.LastScanUtc, $null, 'RoundtripKind')).ToUniversalTime() }
+        if ($st.Shown -is [pscustomobject]) { foreach ($p in $st.Shown.PSObject.Properties) { $script:Shown[$p.Name] = $p.Value } }
+        if ($st.LastBriefing) { $script:LastBriefing = [string]$st.LastBriefing }
+        if ($st.OmMark) { $script:OmMark = [string]$st.OmMark }   # 1.5.0: where the Output Messenger log had been read up to
+        if ($st.OmLog) { $script:OmMarkLog = [string]$st.OmLog }  # 2026-12-23: the log that mark belongs to
+    }
+    catch {
+        # the app starts as it does the first time; the unreadable file is kept next to it for a look
+        $why = $_.Exception.Message; if ($why.Length -gt 160) { $why = $why.Substring(0, 157) + '...' }
+        Write-Log "state.json could not be read ($why). Starting without it; the unreadable file was kept as state.json.bad"
+        try { Copy-Item $StatePath "$StatePath.bad" -Force } catch { }
+        $script:Shown = @{}; $script:LastScanUtc = $null
     }
 }
 
@@ -478,8 +530,17 @@ function Save-State {
     $cut = (Get-Date).AddDays(-30)
     foreach ($k in @($script:Shown.Keys)) { try { if ([datetime]$script:Shown[$k] -lt $cut) { $script:Shown.Remove($k) } } catch { $script:Shown.Remove($k) } }
     # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing }   # before 2026-12-23
-    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark }
-    ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $StatePath
+    # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark }   # before the break tests (2026-12-23)
+    # ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $StatePath
+    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark; OmLog = [string]$script:OmMarkLog }
+    # 2026-12-23: written to a second file and then swapped in, so a stop halfway never leaves half a state.json
+    $json = ConvertTo-Json -InputObject $o -Depth 4
+    try {
+        $tmp = "$StatePath.tmp"
+        Set-Content -Encoding UTF8 -Path $tmp -Value $json
+        Move-Item -Path $tmp -Destination $StatePath -Force
+    }
+    catch { Set-Content -Encoding UTF8 -Path $StatePath -Value $json }
 }
 
 function Add-History($e) {
@@ -975,7 +1036,8 @@ function New-CardForm($card) {
     # 2026-12-23: suggested replies on an Output Messenger card, picked from the newest message by simple rules
     # (Get-OmReplySuggestions in OutputMessenger.ps1). Clicking one copies it and brings Output Messenger to the front,
     # for you to paste and send: this app cannot send a message itself.
-    if ($isOm -and $script:OmLoaded -and $script:S.OutputMessengerReplies) {
+    # if ($isOm -and $script:OmLoaded -and $script:S.OutputMessengerReplies) {   # before the break tests (2026-12-23): "false" in quotes counted as on
+    if ($isOm -and $script:OmLoaded -and (ConvertTo-SettingFlag $script:S.OutputMessengerReplies $true)) {
         $newest = @($last.Comments | Where-Object { $_ })[-1]
         $replies = @(Get-OmReplySuggestions ([string]$newest.Text))
         if ($replies.Count) {
@@ -1545,6 +1607,11 @@ function Invoke-CardTick {
             # -ShowSettings from another window asks this app to open its settings window (2026-12-17)
             $sr = Join-Path $InboxDir 'settings.request'
             if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; Show-SettingsWindow }
+            # -ClearCache / -ClearMemory from another window (2026-12-23)
+            $cr = Join-Path $InboxDir 'clearcache.request'
+            if (Test-Path $cr) { Remove-Item $cr -ErrorAction SilentlyContinue; Clear-AppCache }
+            $mr = Join-Path $InboxDir 'clearmemory.request'
+            if (Test-Path $mr) { Remove-Item $mr -ErrorAction SilentlyContinue; Clear-AppMemory }
         }
         # if ($script:CardOrder.Count -or (Test-BriefingOpen)) {   # before 2026-12-17
         if ($script:CardOrder.Count -or (Test-BriefingOpen) -or $script:FocusBar) {
@@ -1578,7 +1645,35 @@ $script:OmProblem  = ''
 $OmSqliteDir       = Join-Path $StateDir 'sqlite'
 $OmListColor       = [Drawing.Color]::FromArgb(137, 58, 180)   # purple text in Recent updates (a plain white list in both themes)
 
-function Test-OmOn { [bool]$script:OmLoaded -and [bool]$script:S.OutputMessenger }
+# function Test-OmOn { [bool]$script:OmLoaded -and [bool]$script:S.OutputMessenger }   # before the break tests (2026-12-23): "false" in quotes counted as on
+function Test-OmOn { [bool]$script:OmLoaded -and (ConvertTo-SettingFlag $script:S.OutputMessenger $false) }
+
+# how many days back the briefing looks for unread messages: a whole number from 0 to 3650, 14 when the setting is not a number
+function Get-OmDays { [int][Math]::Min(3650, [Math]::Max(0, [double](ConvertTo-SettingNumber $script:S.OutputMessengerDays 14))) }
+
+$script:OmMarkLog = ''                     # the log file $script:OmMark belongs to (kept in state.json)
+
+# 2026-12-23: the check itself failing (Windows not giving the list of connections) counts as not signed in, so
+# messages are hidden rather than shown unchecked, and nothing that draws cards can be stopped by it
+function Test-OmSignedInSafe {
+    try { [bool](Test-OmSignedIn) }
+    catch { Set-OmProblem "Output Messenger: could not check whether you are signed in ($($_.Exception.Message)); its messages stay hidden"; $false }
+}
+
+# Turned off in Settings: purple cards and reminders of real messages go. A -TestChat sample has no message behind it and stays.
+function Remove-OmCards {
+    if (-not $script:IsMainApp -or -not $script:OmLoaded) { return }
+    foreach ($k in @($script:CardOrder)) {
+        $card = $script:CardMap[$k]
+        if ($card -and (Test-OmEvent @($card.Events)[-1]) -and @($card.Events | ForEach-Object { Get-OmEventIds $_ }).Count) { Remove-Card $k }
+    }
+    $gone = 0
+    foreach ($k in @($script:Snoozed.Keys)) {
+        $ev = @($script:Snoozed[$k].Events)
+        if ($ev.Count -and (Test-OmEvent $ev[-1]) -and @($ev | ForEach-Object { Get-OmEventIds $_ }).Count) { $script:Snoozed.Remove($k); $gone++ }
+    }
+    if ($gone) { Save-Snoozed }
+}
 
 # 2026-12-23: messages are shown only while you are signed in to Output Messenger (Test-OmSignedIn in
 # OutputMessenger.ps1: it is running in your Windows session and connected to its server). Signed out, the purple
@@ -1591,7 +1686,8 @@ $script:OmOutChecks = 0
 function Test-OmHidden {
     if (-not (Test-OmOn)) { return $false }
     if ($null -eq $script:OmSignedIn) {
-        $script:OmSignedIn = [bool](Test-OmSignedIn)
+        # $script:OmSignedIn = [bool](Test-OmSignedIn)   # before the break tests (2026-12-23): an error here stopped every card from being drawn
+        $script:OmSignedIn = Test-OmSignedInSafe
         if (-not $script:OmSignedIn) { Write-Log 'Output Messenger: you are not signed in to it, so its messages are hidden until you sign in' }
     }
     -not $script:OmSignedIn
@@ -1605,7 +1701,8 @@ function Reset-OmRecentList {
 # part of every check: $true when signed in. Hides or brings back the messages when that changes.
 function Update-OmSignIn {
     $was = $script:OmSignedIn
-    if (Test-OmSignedIn) {
+    # if (Test-OmSignedIn) {   # before 2026-12-23
+    if (Test-OmSignedInSafe) {
         $script:OmOutChecks = 0; $script:OmSignedIn = $true
         if ($was -eq $false) {
             Write-Log 'Output Messenger: signed in again, showing your messages'
@@ -1664,18 +1761,32 @@ function Send-OmNotifications($events) {
 # a card whose messages you have all read in Output Messenger closes by itself (not one you asked to be reminded of)
 function Close-ReadOmCards($p) {
     if (-not $script:IsMainApp) { return }
+    <# before the break tests (2026-12-23): two queries for every open purple card, at every check
     foreach ($k in @($script:CardOrder)) {
         $card = $script:CardMap[$k]
         if (-not $card -or $card.Reminder -or -not (Test-OmEvent @($card.Events)[-1])) { continue }
         $ids = @($card.Events | ForEach-Object { Get-OmEventIds $_ })
         if ($ids.Count -and (Get-OmUnreadCount $p $ids) -eq 0) { Remove-Card $k }
     }
+    #>
+    $byCard = @{}; $all = New-Object System.Collections.ArrayList
+    foreach ($k in @($script:CardOrder)) {
+        $card = $script:CardMap[$k]
+        if (-not $card -or $card.Reminder -or -not (Test-OmEvent @($card.Events)[-1])) { continue }
+        $ids = @($card.Events | ForEach-Object { Get-OmEventIds $_ })
+        if ($ids.Count) { $byCard[$k] = $ids; [void]$all.AddRange($ids) }
+    }
+    if (-not $byCard.Count) { return }
+    $unread = @{}
+    foreach ($id in @(Get-OmUnreadIds $p ([string[]]$all.ToArray()))) { $unread[[string]$id] = $true }   # one question to the log for all the cards
+    foreach ($k in @($byCard.Keys)) { if (-not @($byCard[$k] | Where-Object { $unread[[string]$_] }).Count) { Remove-Card $k } }
 }
 
 # who has unread messages for you; the briefing and the Daily brief tab are drawn again when that changes
 function Update-OmUnread($p) {
     $convs = @()
-    if ($p) { $convs = @(Group-OmConversation (Get-OmUnread $p ([int]$script:S.OutputMessengerDays) (Get-OmRoomNames $p))) }
+    # if ($p) { $convs = @(Group-OmConversation (Get-OmUnread $p ([int]$script:S.OutputMessengerDays) (Get-OmRoomNames $p))) }   # before 2026-12-23: a setting that is not a number was an error
+    if ($p) { $convs = @(Group-OmConversation (Get-OmUnread $p (Get-OmDays) (Get-OmRoomNames $p))) }
     # $sig = if ($p) { 'on:' + ((@($convs | ForEach-Object { $_.Messages } | ForEach-Object { $_.Id }) | Sort-Object) -join ',') } else { '' }   # before the sign-in check (2026-12-23)
     $sig = if ($p) { 'on:' + ((@($convs | ForEach-Object { $_.Messages } | ForEach-Object { $_.Id }) | Sort-Object) -join ',') } elseif (Test-OmHidden) { 'out' } else { '' }
     $script:OmConvs = if ($p) { $convs } else { $null }
@@ -1694,13 +1805,23 @@ function Update-OmUnread($p) {
 function Invoke-OmCheck {
     try {
         $p = Get-OmPaths
-        if (-not $p) { Update-OmUnread $null; return }
+        # if (-not $p) { Update-OmUnread $null; return }   # before the break tests (2026-12-23): turned off in Settings, open purple cards stayed
+        if (-not $p) { if (-not (Test-OmOn)) { Remove-OmCards }; Update-OmUnread $null; return }
         if (-not (Update-OmSignIn)) { return }   # 2026-12-23: nothing is read or shown while you are signed out of Output Messenger
+        # 2026-12-23: the mark belongs to one log. Another account signed in to Output Messenger has its own log, with
+        # its own numbering, so reading starts again from the end of that one.
+        if ($script:OmMarkLog -and $script:OmMarkLog -ne [string]$p.Log) { Write-Log 'Output Messenger: a different message log (another account); starting from its newest message'; $script:OmMark = '' }
+        $script:OmMarkLog = [string]$p.Log
+        # $rooms = Get-OmRoomNames $p   # before 2026-12-23
+        # $res = Get-OmNewMessages $p ([string]$script:OmMark) $rooms
+        # $cut = (Get-Date).AddHours(-[Math]::Max(1, [double]$script:S.CatchUpHours))
+        [void](Get-OmTables $p)   # a log that is locked or damaged fails here, quickly, before anything else waits on it
         $rooms = Get-OmRoomNames $p
-        $res = Get-OmNewMessages $p ([string]$script:OmMark) $rooms
-        $script:OmMark = [string]$res.Mark
         # only what is still unread, and nothing older than the app catches up on after being closed
-        $cut = (Get-Date).AddHours(-[Math]::Max(1, [double]$script:S.CatchUpHours))
+        $cut = (Get-Date).AddHours(-[Math]::Max(1, [double](ConvertTo-SettingNumber $script:S.CatchUpHours 12)))
+        $res = Get-OmNewMessages $p ([string]$script:OmMark) $rooms $cut.Date
+        if ($res.Reset) { Write-Log 'Output Messenger: its message log is not the one read before (cleared or replaced); starting from its newest message' }
+        $script:OmMark = [string]$res.Mark
         $new = @($res.Messages | Where-Object { $_.Unread -and $_.Time -ge $cut })
         if ($new.Count) { Send-OmNotifications @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ }) }
         Close-ReadOmCards $p
@@ -1735,9 +1856,12 @@ function Open-OutputMessenger {
 
 # a suggested reply was clicked on a card: it goes to the clipboard and Output Messenger comes to the front. The card
 # stays, saying it was copied, and closes by itself once the message is read there.
+function Set-ClipboardText([string]$Text) { [Windows.Forms.Clipboard]::SetText($Text) }   # on its own so a test can stand in for it
+
 function Copy-OmReply([string]$k, [string]$Text) {
     if (-not $Text) { return }
-    try { [Windows.Forms.Clipboard]::SetText($Text) }
+    # try { [Windows.Forms.Clipboard]::SetText($Text) }   # before 2026-12-23
+    try { Set-ClipboardText $Text }
     catch { Write-Log "Could not copy the reply: $($_.Exception.Message)"; return }
     $card = $script:CardMap[$k]
     if ($card) { $card.Copied = $Text; Remove-CardForm $card }
@@ -1829,7 +1953,7 @@ function Get-OmBriefText {
     $p = Get-OmPaths
     if (-not $p) { return @("Output Messenger: $(if ($script:OmProblem) { $script:OmProblem } else { 'not found on this PC' })") }
     if (Test-OmHidden) { return @('Output Messenger: not signed in (sign in to Output Messenger to see your messages)') }   # 2026-12-23
-    $convs = @(Group-OmConversation (Get-OmUnread $p ([int]$script:S.OutputMessengerDays) (Get-OmRoomNames $p)))
+    $convs = @(Group-OmConversation (Get-OmUnread $p (Get-OmDays) (Get-OmRoomNames $p)))   # Get-OmDays since 2026-12-23 (was [int]$script:S.OutputMessengerDays)
     $lines = @("Output Messenger: $(Get-OmSummaryLine $convs '-')")
     foreach ($c in $convs) {
         $t = [string]$c.LastText; if ($t.Length -gt 90) { $t = $t.Substring(0, 87) + '...' }
@@ -4001,6 +4125,88 @@ function Show-TrayMessage([string]$Title, [string]$Text) {
     if ($script:Tray) { $script:BalloonUrl = ''; $script:Tray.ShowBalloonTip(8000, $Title, $Text, 'Info') }
 }
 
+# ---------------------------------------------------------------- Clear cache, Clear memory (added 2026-12-23)
+# Two items in the tray menu (and -ClearCache / -ClearMemory from a PowerShell window, for the running app).
+#
+# Clear cache: throws away what the app keeps only to save time, and has it fetched or worked out again:
+#   the progress numbers of past weeks and months (progress-cache.json and the copy in memory), this week's and the
+#   open-ticket numbers, the briefing rows, your ticket list (synced from Jira again at once), what was looked up
+#   about Output Messenger (where its log is, room names, table layout), and leftovers of update downloads and of
+#   state.json repairs.
+# It does NOT touch anything you made or that cannot be got back: settings, your Jira sign-in, Recent updates
+# (history.csv), open cards, reminders, next-step notes, the focus log, what has already been shown (state.json),
+# the previous version kept by the updater, or the log.
+#
+# Clear memory: closed windows are released, unused memory is collected, and Windows is handed back the memory the
+# app is not using right now. The app takes some of it back as it works; nothing is lost and nothing is fetched again.
+
+function Get-AppMemoryMB {
+    $p = [Diagnostics.Process]::GetCurrentProcess()
+    try { $p.Refresh(); [int][Math]::Round($p.WorkingSet64 / 1MB) } finally { $p.Dispose() }
+}
+
+function Clear-AppCache {
+    $bytes = 0L; $files = 0
+    try {
+        # files that are only copies of something that can be had again
+        $gone = @($ProgressCachePath, "$StatePath.bad", "$StatePath.tmp")
+        $upd = Join-Path $StateDir 'update'
+        if (Test-Path $upd) {
+            $gone += @(Get-ChildItem $upd -Directory -Filter 'v*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            $gone += @(Get-ChildItem $upd -File -Filter '*.zip' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        }
+        foreach ($path in $gone) {
+            if (-not $path -or -not (Test-Path $path)) { continue }
+            try {
+                $size = (Get-ChildItem $path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                Remove-Item $path -Recurse -Force -ErrorAction Stop
+                $bytes += [long]$size; $files++
+            }
+            catch { Write-Log "Clear cache: could not remove $(Split-Path $path -Leaf): $($_.Exception.Message)" }
+        }
+        # the same in memory
+        $script:PeriodCache = @{}; $script:PeriodErrors = @{}; $script:OpenCache = $null
+        $script:BriefingAt = $null
+        $script:OmPathsAt = [datetime]::MinValue; $script:OmRooms = @{}; $script:OmRoomsAt = [datetime]::MinValue
+        if ($script:OmLoaded) { $script:OmColumnCache = @{} }
+        $script:LastRefresh = [datetime]::MinValue   # the ticket list is synced from Jira again at the next check
+        Write-Log "Cache cleared ($files files, $([Math]::Round($bytes / 1KB)) KB)"
+        if ($script:IsMainApp) {
+            # an open Daily brief / My progress window loads its numbers again; then a check, which syncs the tickets
+            if ((Test-HubOpen) -and $script:Hub.Tab) { $script:Hub.Drawn[$script:Hub.Tab] = ''; Update-HubTab $script:Hub.Tab -Force }
+            Invoke-Check
+        }
+        Show-TrayMessage 'Cache cleared' "Your ticket list and progress numbers are being loaded again from Jira.$(if ($files) { " Removed $files saved file$(if ($files -ne 1) { 's' }) ($([Math]::Max(1, [Math]::Round($bytes / 1KB))) KB)." })"
+    }
+    catch {
+        Write-Log "Clear cache failed: $($_.Exception.Message)"
+        Show-TrayMessage "Couldn't clear the cache" 'Details are in watcher.log.'
+    }
+}
+
+function Clear-AppMemory {
+    try {
+        $before = Get-AppMemoryMB
+        foreach ($f in @($script:CardTrash)) { try { $f.Dispose() } catch { } }
+        $script:CardTrash.Clear()
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+        # hand the memory that is not in use right now back to Windows
+        if (-not ('JMW.Mem' -as [type])) {
+            Add-Type -Namespace JMW -Name Mem -MemberDefinition '[DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr hProcess);'
+        }
+        $proc = [Diagnostics.Process]::GetCurrentProcess()
+        try { [void][JMW.Mem]::EmptyWorkingSet($proc.Handle) } finally { $proc.Dispose() }
+        Start-Sleep -Milliseconds 150
+        $after = Get-AppMemoryMB
+        Write-Log "Memory cleared: $before MB before, $after MB after"
+        Show-TrayMessage 'Memory cleared' "The app was using $before MB and now uses $after MB. It takes some back as it works."
+    }
+    catch {
+        Write-Log "Clear memory failed: $($_.Exception.Message)"
+        Show-TrayMessage "Couldn't clear memory" 'Details are in watcher.log.'
+    }
+}
+
 function Invoke-UpdateCheck([switch]$Manual) {
     try { $latest = Get-LatestVersion }
     catch {
@@ -4176,6 +4382,17 @@ if ($Briefing) {
     return
 }
 
+# 2026-12-23: Clear cache / Clear memory in the running app, from a PowerShell window
+if ($ClearCache -or $ClearMemory) {
+    if (Test-AppRunning) {
+        New-Item -ItemType Directory -Force $InboxDir | Out-Null
+        if ($ClearCache) { Set-Content -Path (Join-Path $InboxDir 'clearcache.request') -Value '' -Encoding ASCII; 'Asked the running app to clear its cache.' }
+        if ($ClearMemory) { Set-Content -Path (Join-Path $InboxDir 'clearmemory.request') -Value '' -Encoding ASCII; 'Asked the running app to clear its memory.' }
+    }
+    else { 'The tray app is not running. Start it first (Start Jira Ticket Watch.cmd).' }
+    return
+}
+
 if ($ShowSettings) {
     if (Test-AppRunning) {
         New-Item -ItemType Directory -Force $InboxDir | Out-Null
@@ -4275,6 +4492,11 @@ $miTheme.add_DropDownOpening({ foreach ($it in $this.DropDownItems) { $it.Checke
 [void]$menu.Items.Add('Jira sign-in...', $null, { Show-SignInWindow })   # 2026-12-17
 [void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
 [void]$menu.Items.Add('Check for updates', $null, { Invoke-UpdateCheck -Manual })   # 2026-12-17
+# 2026-12-23: Clear cache (load everything again from Jira) and Clear memory (give unused memory back to Windows)
+$miClearCache = $menu.Items.Add('Clear cache', $null, { Clear-AppCache })
+$miClearCache.ToolTipText = 'Loads your ticket list and progress numbers again from Jira. Settings, Recent updates, cards and reminders stay.'
+$miClearMemory = $menu.Items.Add('Clear memory', $null, { Clear-AppMemory })
+$miClearMemory.ToolTipText = 'Gives the memory the app is not using back to Windows. Nothing is lost.'
 [void]$menu.Items.Add('-')
 # [void]$menu.Items.Add('Exit', $null, {   # before 2026-12-17; the same steps are now Stop-App, which updates use too
 #         $script:Timer.Stop(); if ($script:CardTimer) { $script:CardTimer.Stop() }

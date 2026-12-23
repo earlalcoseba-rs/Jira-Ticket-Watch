@@ -142,3 +142,31 @@ function Get-ScanProblem($ErrorRecord) {
     if ($code -eq 401 -or $code -eq 403) { return 'Jira sign-in failed' }   # the app then opens its sign-in window
     'Problem reaching Jira (retrying)'
 }
+
+# ---------------------------------------------------------------- settings values (added 2026-12-23, after the break tests)
+# What settings.json holds is whatever was typed into it. These make a value the kind the app expects, and give the
+# built-in value back when they cannot tell.
+
+# true/false. "false" in quotes used to count as true (any text does in PowerShell), which turned a setting ON for
+# someone who had written it off.
+function ConvertTo-SettingFlag($Value, [bool]$Default = $false) {
+    if ($Value -is [bool]) { return $Value }
+    if ($null -eq $Value) { return $Default }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return ($Value -ne 0) }
+    $t = ([string]$Value).Trim().ToLowerInvariant()
+    if (@('true', 'yes', 'on', '1') -contains $t) { return $true }
+    if (@('false', 'no', 'off', '0') -contains $t) { return $false }
+    $Default
+}
+
+# a number. A number in quotes is taken as that number; a word, nothing at all, or a list gives the built-in value.
+function ConvertTo-SettingNumber($Value, $Default) {
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return $Value }
+    if ($Value -isnot [string]) { return $Default }
+    $n = 0.0
+    if ([double]::TryParse($Value.Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and -not [double]::IsNaN($n) -and -not [double]::IsInfinity($n)) {
+        if ($n -eq [Math]::Floor($n) -and [Math]::Abs($n) -lt 2000000000) { return [int]$n }
+        return $n
+    }
+    $Default
+}

@@ -70,6 +70,8 @@ Use **‹** and **›** to look at past weeks and months. Past ones are remember
 Right-click the envelope icon:
 - **Recent updates…:** everything you were notified about, with the comment text.
 - **Check for updates:** new versions of the app install by themselves (it checks every few hours), and the app restarts on its own. Your settings, token and cards stay. This checks right away. You can turn automatic updates off in **Settings…**.
+- **Clear cache:** throws away what the app saved to work faster (your ticket list, progress numbers) and loads it again from Jira. Use it when a number or a ticket looks out of date. Your settings, sign-in, Recent updates, open cards, reminders and notes stay.
+- **Clear memory:** gives the memory the app isn't using back to Windows. Nothing is lost, and the app takes some back as it works.
 - **Daily brief…**, **My progress…:** the window with the Daily brief and progress tabs.
 - **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
 - **Check now**, **Dismiss all notifications**.

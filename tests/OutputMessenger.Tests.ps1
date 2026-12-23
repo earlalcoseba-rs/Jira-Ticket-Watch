@@ -220,3 +220,152 @@ Describe 'Group-OmConversation and ConvertTo-OmEvent' {
         Get-OmSummaryLine @() '-' | Should Be 'No unread messages'
     }
 }
+
+# ---------------------------------------------------------------- 2026-12-23, after the break tests
+Describe 'Messages that are not what was expected' {
+    $rooms = @{ r1 = "Made-up`r`nRoom" }
+    function New-Row([hashtable]$h) {
+        $o = [ordered]@{ log_id = 1; d = '2026-12-23'; t = '09:00:00'; type = 'R'; from_name = 'Sam Sample'; message = 'hi'; is_unread = 1; is_file = 0; file_name = $null; groupchat_key = '' }
+        foreach ($k in $h.Keys) { $o[$k] = $h[$k] }
+        [pscustomobject]$o
+    }
+    It 'names a message that has no sender' {
+        (ConvertTo-OmMessage (New-Row @{ from_name = $null }) 'M202612' @{}).Name | Should Be 'Unknown sender'
+        (ConvertTo-OmMessage (New-Row @{ from_name = '   ' }) 'M202612' @{}).Name | Should Be 'Unknown sender'
+        (ConvertTo-OmEvent (Group-OmConversation @(ConvertTo-OmMessage (New-Row @{ from_name = '' }) 'M202612' @{}))[0]).Key | Should Be 'OM:Unknown sender'
+    }
+    It 'keeps a name on one line and not endless' {
+        (ConvertTo-OmMessage (New-Row @{ from_name = "Sam`r`nSample" }) 'M202612' @{}).Name | Should Be 'Sam Sample'
+        (ConvertTo-OmMessage (New-Row @{ from_name = ('Name ' * 60) }) 'M202612' @{}).Name.Length | Should Be 80
+        (ConvertTo-OmMessage (New-Row @{ groupchat_key = 'r1' }) 'M202612' $rooms).Name | Should Be 'Made-up Room'
+    }
+    It 'keeps only the start of a huge message' {
+        $t = ConvertFrom-OmText ('word ' * 60000)
+        ($t.Length -le 4004) | Should Be $true
+        $t.EndsWith(' ...') | Should Be $true
+    }
+    It 'keeps only the start of a huge file name' {
+        ((ConvertTo-OmMessage (New-Row @{ is_file = 1; file_name = ('name-' * 100) + '.xlsx' }) 'M202612' @{}).Text.Length -le 210) | Should Be $true
+    }
+    It 'takes a date it cannot read as now, and does not stop' {
+        $m = ConvertTo-OmMessage (New-Row @{ d = 'not a date'; t = '99:99' }) 'M202612' @{}
+        ($m.Time -gt (Get-Date).AddMinutes(-1)) | Should Be $true
+    }
+    It 'survives broken reply JSON' {
+        ConvertFrom-OmText '{"UsersMessages":[{"Message":"q"' | Should Be '{"UsersMessages":[{"Message":"q"'
+        { ConvertFrom-OmText '{"UsersMessages":"oops","Message":{"a":[1,2]}}' } | Should Not Throw
+        { ConvertFrom-OmText '{"UsersMessages":[null,{"Message":null,"IsFile":"maybe"}],"Message":null}' } | Should Not Throw
+    }
+    It 'suggests replies for a huge message without taking long' {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        @(Get-OmReplySuggestions ('can you call me please? ' * 90000)).Count | Should Be 3
+        ($sw.ElapsedMilliseconds -lt 2000) | Should Be $true
+    }
+}
+
+# These read made-up logs, so they need the SQLite library that comes with Output Messenger; without it they are skipped.
+$script:OmTestSqlite = $false
+try { $script:OmTestSqlite = [bool](Initialize-OmSqlite (Join-Path $env:TEMP 'JiraTicketWatch-test-sqlite')) } catch { }
+
+Describe 'Reading a log' {
+    if (-not $script:OmTestSqlite) {
+        It 'needs Output Messenger on this PC' -Skip { }
+        return
+    }
+    $cur = Get-OmTableName (Get-Date)
+    $today = (Get-Date).ToString('yyyy-MM-dd')
+    $cols = 'created_date TEXT, created_time TEXT, type TEXT, from_name TEXT, message TEXT, is_unread INTEGER, is_file INTEGER, file_name TEXT, groupchat_key TEXT'
+    function Invoke-TestSql([string]$Db, [string]$Sql) {
+        $con = New-Object System.Data.SQLite.SQLiteConnection("Data Source=$Db;Pooling=False"); $cmd = $null
+        try { $con.Open(); $cmd = $con.CreateCommand(); $cmd.CommandText = $Sql; [void]$cmd.ExecuteNonQuery() } finally { if ($cmd) { $cmd.Dispose() }; $con.Dispose() }
+    }
+    function New-TestLog([string]$Name, [string]$Columns = $cols) {
+        $dir = Join-Path $TestDrive $Name; New-Item -ItemType Directory -Force (Join-Path $dir 'Log') | Out-Null
+        $p = @{ Dir = $dir; Log = (Join-Path $dir 'Log\OMLog.db3'); Main = (Join-Path $dir 'OM.db3') }
+        Invoke-TestSql $p.Log "create table `"$cur`" (log_id INTEGER PRIMARY KEY AUTOINCREMENT, $Columns)"
+        $p
+    }
+    function Add-TestMsg($p, [string]$Text = 'hello', [string]$Day = $today, [int]$Unread = 1, [string]$Table = $cur) {
+        Invoke-TestSql $p.Log "insert into `"$Table`" (created_date, created_time, type, from_name, message, is_unread) values ('$Day', '09:00:00', 'R', 'Sam Sample', '$Text', $Unread)"
+    }
+
+    It 'starts from the end the first time, then reads what is new' {
+        $p = New-TestLog 'first'; Add-TestMsg $p 'old'
+        $r0 = Get-OmNewMessages $p '' @{}
+        $r0.Mark | Should Be "$cur`:1"
+        @($r0.Messages).Count | Should Be 0
+        Add-TestMsg $p 'one'; Add-TestMsg $p 'two'
+        $r = Get-OmNewMessages $p $r0.Mark @{}
+        @($r.Messages).Count | Should Be 2
+        $r.Mark | Should Be "$cur`:3"
+    }
+    It 'starts again from the end when the mark is past the end of the log' {
+        $p = New-TestLog 'past'; Add-TestMsg $p 'a'; Add-TestMsg $p 'b'
+        $r = Get-OmNewMessages $p "$cur`:9999" @{}
+        $r.Reset | Should Be $true
+        $r.Mark | Should Be "$cur`:2"
+        Add-TestMsg $p 'new'
+        @((Get-OmNewMessages $p $r.Mark @{}).Messages).Count | Should Be 1
+    }
+    It 'starts again from the end when the mark names a month the log does not have yet' {
+        $p = New-TestLog 'future'; Add-TestMsg $p 'a'
+        $r = Get-OmNewMessages $p 'M209901:5' @{}
+        $r.Reset | Should Be $true
+        $r.Mark | Should Be "$cur`:1"
+    }
+    It 'passes over messages from before the day asked for, and still moves the mark to the end' {
+        $p = New-TestLog 'since'
+        1..5 | ForEach-Object { Add-TestMsg $p 'old' '2020-01-01' }
+        Add-TestMsg $p 'new'
+        $r = Get-OmNewMessages $p "$cur`:0" @{} (Get-Date).Date
+        @($r.Messages).Count | Should Be 1
+        $r.Mark | Should Be "$cur`:6"
+    }
+    It 'reads a log without the columns for files and rooms' {
+        $p = New-TestLog 'layout' 'created_date TEXT, created_time TEXT, type TEXT, from_name TEXT, message TEXT, is_unread INTEGER'
+        Add-TestMsg $p 'plain'
+        $r = Get-OmNewMessages $p "$cur`:0" @{}
+        @($r.Messages).Count | Should Be 1
+        @($r.Messages)[0].IsRoom | Should Be $false
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 1
+    }
+    It 'says so in plain words when an essential column is missing' {
+        $p = New-TestLog 'broken' 'created_date TEXT, created_time TEXT, type TEXT, from_name TEXT, message TEXT'
+        Invoke-TestSql $p.Log "insert into `"$cur`" (created_date, created_time, type, from_name, message) values ('$today', '09:00:00', 'R', 'Sam Sample', 'x')"
+        $said = ''
+        try { [void](Get-OmNewMessages $p "$cur`:0" @{}) } catch { $said = $_.Exception.Message }
+        ($said -like '*layout this app does not know*is_unread*') | Should Be $true
+    }
+    It 'tells which messages are still unread, for many cards at once' {
+        $p = New-TestLog 'unread'; Add-TestMsg $p 'a' $today 1; Add-TestMsg $p 'b' $today 0; Add-TestMsg $p 'c' $today 1
+        $ids = @(Get-OmUnreadIds $p @("$cur`:1", "$cur`:2", "$cur`:3", 'M199901:1', 'nonsense'))
+        ($ids -join ',') | Should Be "$cur`:1,$cur`:3"
+        Get-OmUnreadCount $p @("$cur`:2") | Should Be 0
+    }
+    It 'takes any number of days for the briefing' {
+        $p = New-TestLog 'days'; Add-TestMsg $p 'a'
+        @(Get-OmUnread $p 99999999 @{}).Count | Should Be 1
+        @(Get-OmUnread $p -5 @{}).Count | Should Be 1
+    }
+    It 'does not keep the log open after reading it' {
+        $p = New-TestLog 'handle'; Add-TestMsg $p 'a'
+        [void](Get-OmNewMessages $p "$cur`:0" @{}); [void](Get-OmUnread $p 14 @{}); [void](Get-OmRooms $p)
+        { $fs = [IO.File]::Open($p.Log, 'Open', 'ReadWrite', 'None'); $fs.Dispose() } | Should Not Throw
+    }
+    It 'gives up quickly on a log that is locked' {
+        $p = New-TestLog 'locked'; Add-TestMsg $p 'a'
+        $con = New-Object System.Data.SQLite.SQLiteConnection("Data Source=$($p.Log);Pooling=False"); $con.Open()
+        $cmd = $con.CreateCommand(); $cmd.CommandText = 'BEGIN EXCLUSIVE'; [void]$cmd.ExecuteNonQuery()
+        $sw = [Diagnostics.Stopwatch]::StartNew(); $threw = $false
+        try { [void](Get-OmTables $p) } catch { $threw = $true } finally { $cmd.Dispose(); $con.Dispose() }
+        $threw | Should Be $true
+        ($sw.ElapsedMilliseconds -lt 1500) | Should Be $true
+    }
+    It 'does not make a new file when the log is gone' {
+        $p = New-TestLog 'gone'; Remove-Item $p.Log -Force
+        $threw = $false
+        try { [void](Get-OmTables $p) } catch { $threw = $true }
+        $threw | Should Be $true
+        (Test-Path $p.Log) | Should Be $false
+    }
+}
