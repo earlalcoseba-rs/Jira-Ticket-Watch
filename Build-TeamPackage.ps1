@@ -17,7 +17,8 @@ New-Item -ItemType Directory -Force $app, $out | Out-Null
 
 foreach ($f in 'Setup.cmd', 'Setup.ps1', 'Uninstall.cmd', 'Uninstall.ps1', 'README.md') { Copy-Item (Join-Path $here "team\$f") $root }
 # foreach ($f in 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd') { Copy-Item (Join-Path $here $f) $app }   # before 2026-12-17
-foreach ($f in 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1') { Copy-Item (Join-Path $here $f) $app }
+# foreach ($f in 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1') { Copy-Item (Join-Path $here $f) $app }   # before 2026-12-23
+foreach ($f in 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'OutputMessenger.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1') { Copy-Item (Join-Path $here $f) $app }   # 2026-12-23 (1.5.0): OutputMessenger.ps1 added
 
 # safety check: nothing personal goes out
 $bad = @(Get-ChildItem $root -Recurse -File | Where-Object { $_.Name -in 'settings.json', 'seed-tickets.json', 'tickets.json', 'jira-token.bin', 'history.csv', 'state.json', 'cards.json' })

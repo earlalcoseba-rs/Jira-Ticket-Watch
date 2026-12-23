@@ -17,7 +17,9 @@ $log = Join-Path $StateDir 'watcher.log'
 function Write-UpdateLog([string]$m) { Add-Content -Path $log -Value ('{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $m) -Encoding UTF8 }
 
 # the files that make up the app; README comes from team\README.md (repo) or ..\README.md (team zip)
-$files = 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1'
+# $files = 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1'   # before 2026-12-23
+# 2026-12-23 (1.5.0): OutputMessenger.ps1 added
+$files = 'JiraTicketWatch.ps1', 'JiraEvents.ps1', 'OutputMessenger.ps1', 'Set-JiraToken.ps1', 'Install-Autostart.ps1', 'Start Jira Ticket Watch.cmd', 'Update-App.ps1'
 $readme = @((Join-Path $Source 'team\README.md'), (Join-Path (Split-Path $Source) 'README.md')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($WaitPid) { try { Wait-Process -Id $WaitPid -Timeout 60 -ErrorAction Stop } catch { } }

@@ -1,0 +1,388 @@
+<#
+  Output Messenger messages for Jira Ticket Watch
+  -----------------------------------------------
+  Added 2026-12-23 (version 1.5.0), written by Claude for Earl Alcoseba.
+
+  Output Messenger's desktop app keeps every message you send and receive in a small database of its own:
+      %APPDATA%\Output Messenger\<profile>\Log\OMLog.db3     one table per month, named M202612, M202701, ...
+      %APPDATA%\Output Messenger\<profile>\OM.db3            the names of your chat rooms
+  This file only READS those two files (the connection is opened read-only, for a moment, and closed again).
+  It never writes to them, never talks to the Output Messenger server, and needs no password or API key.
+  On a PC without Output Messenger everything here quietly finds nothing.
+
+  To read the files it uses the SQLite library that Output Messenger itself ships. The library is copied to
+  %LOCALAPPDATA%\JiraTicketWatch\sqlite first, so this app never holds a file inside Output Messenger's own
+  folder (which would get in the way of Output Messenger updating itself).
+
+  The app (JiraTicketWatch.ps1) decides what to do with the messages; the functions here find and shape them.
+  Tested by tests\OutputMessenger.Tests.ps1.
+#>
+
+$OmKeyPrefix = 'OM:'   # a card's key for an Output Messenger conversation is OM:<name>, so it never looks like a ticket key
+
+# ---------------------------------------------------------------- finding Output Messenger on this PC
+function Get-OmProgramDir {
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $root) { continue }
+        $d = Join-Path $root 'Output Messenger'
+        if (Test-Path (Join-Path $d 'System.Data.SQLite.dll')) { return $d }
+    }
+    $null
+}
+
+# the profile that was written to last (one folder per account you have signed in with); $null when there is none
+function Find-OmProfile([string]$Root) {
+    if (-not $Root) { $Root = Join-Path $env:APPDATA 'Output Messenger' }
+    if (-not (Test-Path $Root)) { return $null }
+    $logs = @(Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-Item (Join-Path $_.FullName 'Log\OMLog.db3') -ErrorAction SilentlyContinue } |
+            Where-Object { $_ } | Sort-Object LastWriteTimeUtc -Descending)
+    if (-not $logs.Count) { return $null }
+    $dir = Split-Path (Split-Path $logs[0].FullName)
+    @{ Dir = $dir; Log = $logs[0].FullName; Main = (Join-Path $dir 'OM.db3') }
+}
+
+# loads the SQLite library from our own copy of it; $false when Output Messenger isn't installed
+function Initialize-OmSqlite([string]$CacheDir) {
+    if ('System.Data.SQLite.SQLiteConnection' -as [type]) { return $true }
+    $src = Get-OmProgramDir
+    if (-not $src) { return $false }
+    foreach ($rel in 'System.Data.SQLite.dll', 'x64\SQLite.Interop.dll', 'x86\SQLite.Interop.dll') {
+        $from = Join-Path $src $rel; $to = Join-Path $CacheDir $rel
+        if (-not (Test-Path $from)) { continue }
+        $a = Get-Item $from; $b = Get-Item $to -ErrorAction SilentlyContinue
+        if (-not $b -or $b.Length -ne $a.Length -or $b.LastWriteTimeUtc -ne $a.LastWriteTimeUtc) {
+            # a newer library came with an Output Messenger update; if our old copy is in use right now, keep using it
+            try { New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null; Copy-Item $from $to -Force } catch { }
+        }
+    }
+    $dll = Join-Path $CacheDir 'System.Data.SQLite.dll'
+    if (-not (Test-Path $dll)) { return $false }
+    Add-Type -Path $dll
+    [bool]('System.Data.SQLite.SQLiteConnection' -as [type])
+}
+
+# one read-only query; the file is open only while it runs
+function Invoke-OmQuery([string]$Db, [string]$Sql, [hashtable]$Params = @{}) {
+    $b = New-Object System.Data.SQLite.SQLiteConnectionStringBuilder
+    $b.DataSource = $Db; $b.ReadOnly = $true; $b.Pooling = $false; $b.BusyTimeout = 1000; $b.DefaultTimeout = 3
+    $con = New-Object System.Data.SQLite.SQLiteConnection($b.ConnectionString)
+    $rows = New-Object System.Collections.ArrayList
+    try {
+        $con.Open()
+        $cmd = $con.CreateCommand(); $cmd.CommandText = $Sql
+        foreach ($k in $Params.Keys) { [void]$cmd.Parameters.AddWithValue("@$k", $Params[$k]) }
+        $r = $cmd.ExecuteReader()
+        try {
+            while ($r.Read()) {
+                $o = [ordered]@{}
+                for ($i = 0; $i -lt $r.FieldCount; $i++) { $v = $r.GetValue($i); if ($v -is [DBNull]) { $v = $null }; $o[$r.GetName($i)] = $v }
+                [void]$rows.Add([pscustomobject]$o)
+            }
+        }
+        finally { $r.Close() }
+    }
+    finally { $con.Dispose() }
+    $rows.ToArray()
+}
+
+# ---------------------------------------------------------------- shaping (no database needed; these are the tested parts)
+
+# M202612 for December 2026
+function Get-OmTableName([datetime]$d) { 'M' + $d.ToString('yyyyMM') }
+
+function Test-OmTableName([string]$n) { $n -match '^M\d{6}$' }
+
+# 'M202612:648' -> its parts; anything else -> $null. Where the app has read up to.
+function ConvertFrom-OmMark([string]$Mark) {
+    if ($Mark -match '^(M\d{6}):(\d+)$') { return @{ Table = $Matches[1]; Id = [long]$Matches[2] } }
+    $null
+}
+
+function Test-OmFlag($v) { ($v -is [bool] -and $v) -or ([string]$v -eq '1') -or ([string]$v -eq 'True') }
+
+# A message as the log stores it -> the words to show. A reply is stored as a small JSON document holding the
+# message it answers and the reply itself; that becomes: (re: "the start of the other message...") the reply
+function ConvertFrom-OmText([string]$m) {
+    if (-not $m) { return '' }
+    $t = $m
+    if ($m.TrimStart().StartsWith('{"UsersMessages"')) {
+        try {
+            $j = $m | ConvertFrom-Json
+            $t = [string]$j.Message
+            $q = @($j.UsersMessages | Where-Object { $_ })[0]
+            if ($q) {
+                $qt = if ((Test-OmFlag $q.IsFile) -and $q.Message) { "file $($q.Message)" } else { ([string]$q.Message -replace '\s+', ' ').Trim() }
+                if ($qt.Length -gt 60) { $qt = $qt.Substring(0, 57).TrimEnd() + '...' }
+                if ($qt) { $t = "(re: `"$qt`") $t" }
+            }
+        }
+        catch { $t = $m }
+    }
+    if ($t -match '^\s*<[a-zA-Z!][^>]*>' -and $t -match '</[a-zA-Z]+>') {
+        # an HTML message: keep its words
+        $t = $t -replace '(?i)<br\s*/?>|</p>|</div>', "`n" -replace '<[^>]+>', ''
+        try { $t = [Net.WebUtility]::HtmlDecode($t) } catch { }
+    }
+    $t.Trim()
+}
+
+# one row of a month table -> a message. $Rooms: room key -> room name.
+function ConvertTo-OmMessage($Row, [string]$Table, [hashtable]$Rooms) {
+    $when = Get-Date
+    $stamp = "$([string]$Row.d) $([string]$Row.t)".Trim()
+    $parsed = [datetime]::MinValue
+    if ([datetime]::TryParseExact($stamp, [string[]]@('yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd H:mm:ss', 'yyyy-MM-dd HH:mm', 'yyyy-MM-dd'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsed)) { $when = $parsed }
+    $roomKey = [string]$Row.groupchat_key
+    $isRoom = [bool]$roomKey
+    $from = ([string]$Row.from_name).Trim()
+    $room = ''
+    if ($isRoom) { $room = if ($Rooms -and $Rooms[$roomKey]) { [string]$Rooms[$roomKey] } else { 'Group chat' } }
+    $isFile = Test-OmFlag $Row.is_file
+    $text = if ($isFile -and $Row.file_name) { "[file] $([string]$Row.file_name)" } else { ConvertFrom-OmText ([string]$Row.message) }
+    [pscustomobject]@{
+        Id = "$Table`:$($Row.log_id)"; Table = $Table; LogId = [long]$Row.log_id; Time = $when
+        Received = ([string]$Row.type -eq 'R'); Unread = (Test-OmFlag $Row.is_unread)
+        From = $from; IsRoom = $isRoom; RoomKey = $roomKey; Room = $room
+        Conversation = $(if ($isRoom) { "room:$roomKey" } else { "user:$from" })
+        Name = $(if ($isRoom) { $room } else { $from })
+        IsFile = $isFile; Text = $text
+    }
+}
+
+# messages -> one entry per conversation (a person, or a room), the one with the newest message first
+function Group-OmConversation($Messages) {
+    $list = @($Messages | Where-Object { $_ })
+    if (-not $list.Count) { return @() }
+    @($list | Group-Object Conversation | ForEach-Object {
+            $m = @($_.Group | Sort-Object Time, LogId)
+            $last = $m[-1]
+            [pscustomobject]@{
+                Conversation = $_.Name; Name = $last.Name; IsRoom = $last.IsRoom; Count = $m.Count
+                LastTime = $last.Time; LastFrom = $last.From; LastText = $last.Text; Messages = $m
+            }
+        } | Sort-Object LastTime -Descending)
+}
+
+# one conversation's new messages -> an update, shaped like the Jira ones so cards, Recent updates and the history
+# file take it as it is. Source = 'om' is how the app tells them apart.
+function ConvertTo-OmEvent($Conv) {
+    $n = [int]$Conv.Count
+    $what = if ($n -eq 1) { 'Sent you a message' } else { "Sent you $n messages" }
+    if ($Conv.IsRoom) { $what = if ($n -eq 1) { 'New message in the room' } else { "$n new messages in the room" } }
+    [pscustomobject]@{
+        Time = $Conv.LastTime; Key = $OmKeyPrefix + $Conv.Name; Actor = $Conv.LastFrom; What = $what
+        Changes = @()
+        Comments = @($Conv.Messages | ForEach-Object { [pscustomobject]@{ Author = $_.From; Internal = $false; Text = $_.Text } })
+        Summary = $(if ($Conv.IsRoom) { 'Output Messenger room' } else { 'Output Messenger' })
+        Reason = $(if ($Conv.IsRoom) { 'Output Messenger room' } else { 'Output Messenger' })
+        Url = ''; Subject = ''; Priority = ''; Due = ''
+        EntryId = 'om:' + (@($Conv.Messages | ForEach-Object { $_.Id }) -join ',')
+        Source = 'om'; Title = [string]$Conv.Name
+    }
+}
+
+function Test-OmEvent($e) { ([string]$e.Source -eq 'om') -or ([string]$e.EntryId).StartsWith('om:') -or ([string]$e.Key).StartsWith($OmKeyPrefix) }
+
+# the message ids an update holds: 'om:M202612:645,M202612:646' -> M202612:645, M202612:646
+function Get-OmEventIds($e) {
+    $s = [string]$e.EntryId
+    if (-not $s.StartsWith('om:')) { return @() }
+    @($s.Substring(3) -split ',' | Where-Object { $_ -match '^M\d{6}:\d+$' })
+}
+
+# the briefing's one-line summary of unread messages
+function Get-OmSummaryLine($Convs, [string]$Dot = '-') {
+    $c = @($Convs | Where-Object { $_ })
+    if (-not $c.Count) { return 'No unread messages' }
+    $n = ($c | Measure-Object Count -Sum).Sum
+    $people = @($c | Where-Object { -not $_.IsRoom }).Count; $rooms = $c.Count - $people
+    $from = @()
+    if ($people) { $from += $(if ($people -eq 1) { '1 person' } else { "$people people" }) }
+    if ($rooms) { $from += $(if ($rooms -eq 1) { '1 room' } else { "$rooms rooms" }) }
+    "$n unread $(if ($n -eq 1) { 'message' } else { 'messages' }) $Dot $($from -join ' and ')"
+}
+
+# ---------------------------------------------------------------- signed in? (added 2026-12-23)
+# The message log stays on the disk after you sign out of Output Messenger, so the app shows messages only while
+# Output Messenger is running in your Windows session AND holds a live connection to its server's chat port: that is
+# what "signed in" looks like from outside. No password is involved and nothing is sent anywhere.
+# 14121 is Output Messenger's standard chat port; change it here if your server was set up with another one.
+$OmChatPort = 14121
+$OmProcessName = 'OutputMessenger'
+
+# pure: is the chat port among the remote ports a process is connected to?
+function Test-OmPorts($Ports, [int]$Port = $OmChatPort) { @($Ports | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ }) -contains $Port }
+
+# Output Messenger processes in this Windows session (not another person's on a shared PC or server)
+function Get-OmProcessIds {
+    $session = (Get-Process -Id $PID).SessionId
+    @(Get-Process -Name $OmProcessName -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
+}
+
+# Windows' own list of connections with the process that owns each (iphlpapi), read in a few milliseconds
+function Initialize-OmNet {
+    if ('JMW.OmNet' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace JMW {
+    public static class OmNet {
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);
+
+        // remote ports of the established connections one process owns; null when Windows would not say
+        static bool Read(int pid, int family, int rowSize, int offState, int offPort, int offPid, List<int> ports) {
+            int size = 0;
+            GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, 4, 0);   // 4 = connections with their owning process
+            for (int attempt = 0; attempt < 4; attempt++) {
+                size += 1024;                                                // room for connections opened since
+                IntPtr buf = Marshal.AllocHGlobal(size);
+                try {
+                    uint r = GetExtendedTcpTable(buf, ref size, false, family, 4, 0);
+                    if (r == 122) continue;                                  // buffer too small: try again
+                    if (r != 0) return false;
+                    int n = Marshal.ReadInt32(buf);
+                    for (int i = 0; i < n; i++) {
+                        int o = 4 + i * rowSize;
+                        if (Marshal.ReadInt32(buf, o + offPid) != pid || Marshal.ReadInt32(buf, o + offState) != 5) continue;   // 5 = established
+                        int p = Marshal.ReadInt32(buf, o + offPort);
+                        ports.Add(((p & 0xFF) << 8) | ((p >> 8) & 0xFF));
+                    }
+                    return true;
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            return false;
+        }
+        public static int[] RemotePorts(int pid) {
+            var ports = new List<int>();
+            bool v4 = Read(pid, 2, 24, 0, 16, 20, ports);     // IPv4 rows
+            bool v6 = Read(pid, 23, 56, 48, 44, 52, ports);   // IPv6 rows
+            return (v4 || v6) ? ports.ToArray() : null;
+        }
+    }
+}
+'@
+}
+
+function Test-OmSignedIn {
+    $ids = @(Get-OmProcessIds)
+    if (-not $ids.Count) { return $false }
+    try {
+        Initialize-OmNet
+        foreach ($id in $ids) {
+            $ports = [JMW.OmNet]::RemotePorts($id)
+            if ($null -eq $ports) { throw 'no connection list' }
+            if (Test-OmPorts $ports) { return $true }
+        }
+        return $false
+    }
+    catch {
+        # Windows would not give the per-process list: fall back to "it is running and this PC has a connection to the chat port"
+        $all = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections()
+        return [bool](@($all | Where-Object { [string]$_.State -eq 'Established' -and $_.RemoteEndPoint.Port -eq $OmChatPort }).Count)
+    }
+}
+
+# ---------------------------------------------------------------- suggested replies (added 2026-12-23)
+# Up to three short replies for a message, picked by simple rules from its words: no AI, nothing leaves this PC.
+# They are stock replies, so they fit the kind of message (a question, a call, thanks, a file...), not its details.
+# The rules read English; anything else gets the general three at the end. The first rule that matches wins.
+function Get-OmReplySuggestions([string]$Text) {
+    $t = ([string]$Text).Trim() -replace '^\(re: ".*?"\)\s*', ''   # a reply: look at the reply, not at what it quotes
+    if (-not $t) { return @() }
+    $words = @($t -split '\s+' | Where-Object { $_ }).Count
+    $q = $t.Contains('?')
+    # a file
+    if ($t.StartsWith('[file] ')) { return @('Got the file, thanks!', "Thanks, I'll take a look.", "I can't open it. Could you send it again?") }
+    # urgent
+    if ($t -match '\b(urgent|asap|right away|immediately|emergency)\b') { return @('On it now.', 'Give me 10 minutes.', "I'm in the middle of something. Can it wait an hour?") }
+    # a call or a screen share (a meeting only when it is asked about: "I'm in a meeting" is not an invitation)
+    if ($t -match '\b(call|huddle|hop on|share (your|my) screen|screen ?share)\b' -or ($q -and $t -match '\b(meet|meeting|zoom|teams)\b')) { return @('Sure, give me 5 minutes.', 'Can we do it in 30 minutes?', "I'm tied up right now. Later today?") }
+    # are you there?
+    if ($t -match '\b(are you (there|around|free|available|busy)|you there|got a (minute|min|sec|second|moment)|have a (minute|min|sec|second|moment)|quick question)\b') { return @("Yes, I'm here.", 'Give me 5 minutes.', "In the middle of something. I'll ping you after.") }
+    # just a greeting
+    if ($words -le 6 -and -not $q -and $t -match '^\W*(hi|hello|hey|good (morning|afternoon|evening|day)|gd (am|pm)|morning)\b') { return @('Hi! What can I do for you?', 'Hello, good day!', 'Hi, give me a minute.') }
+    # thanks, sorry
+    if (-not $q -and $t -match '\b(thanks|thank you|thank u|thx|ty|appreciate it)\b') { return @("You're welcome!", 'Anytime!', 'Glad to help.') }
+    if (-not $q -and $t -match '\b(sorry|apolog(y|ies|ize)|my bad)\b') { return @('No worries!', "It's fine.", 'All good.') }
+    # how is it going, when will it be done
+    if ($t -match '\b(any (update|updates|news|progress)|what.?s the status|what is the status|eta|how.?s it going|how is it going|is it (done|ready|finished)|are you (done|finished)|when (will|can|do) you)\b') { return @("Working on it. I'll update you shortly.", 'Almost done.', "I'll have it by end of day.") }
+    # asking you to do something
+    if ($t -match '\b(can you|could you|would you|will you|please|pls|plz|kindly|need you to|i need|help me)\b') { return @("Sure, I'll take care of it.", 'On it.', 'I can do that after my current task.') }
+    # a yes-or-no question, then any other question
+    if ($q -and $t -match '^\W*(do|does|did|is|are|was|were|can|could|will|would|have|has|had|should|shall|may|am)\b') { return @('Yes.', 'No.', 'Let me check and get back to you.') }
+    if ($q) { return @('Let me check and get back to you.', 'Give me a few minutes.', "Not sure, I'll find out.") }
+    # a short "ok" needs little back
+    if ($words -le 4 -and $t -match '^\W*(ok|okay|k|sure|noted|got it|sounds good|great|nice|cool|perfect|alright|all right|yes|yep|yup|no|nope|done|will do)\b') { return @('Thanks!', 'Great!') }
+    # anything else
+    @('Got it, thanks.', 'Noted.', 'Let me check and get back to you.')
+}
+
+# ---------------------------------------------------------------- reading the log
+$OmColumns = "log_id, cast(created_date as text) as d, cast(created_time as text) as t, type, from_name, message, is_unread, is_file, file_name, groupchat_key"
+
+# the month tables the log has, oldest first
+function Get-OmTables($Paths) {
+    @(Invoke-OmQuery $Paths.Log "select name from sqlite_master where type = 'table' and name like 'M______'" | ForEach-Object { [string]$_.name } | Where-Object { Test-OmTableName $_ } | Sort-Object)
+}
+
+# room key -> room name (your chat rooms, and group chats that were given a title)
+function Get-OmRooms($Paths) {
+    $rooms = @{}
+    try { if (Test-Path $Paths.Main) { foreach ($r in @(Invoke-OmQuery $Paths.Main 'select chatroom_key, chatroom_name from om_chatroom')) { if ($r.chatroom_key -and $r.chatroom_name) { $rooms[[string]$r.chatroom_key] = [string]$r.chatroom_name } } } } catch { }
+    try { foreach ($r in @(Invoke-OmQuery $Paths.Log 'select groupchat_key, title from om_groupchat')) { if ($r.groupchat_key -and $r.title -and -not $rooms[[string]$r.groupchat_key]) { $rooms[[string]$r.groupchat_key] = [string]$r.title } } } catch { }
+    $rooms
+}
+
+# Everything written after $Mark ('M202612:648'). Returns @{ Mark = where the log ends now; Messages = the ones
+# you received }. With no mark yet it only says where the log ends, so the first run starts from now.
+function Get-OmNewMessages($Paths, [string]$Mark, [hashtable]$Rooms) {
+    $tables = @(Get-OmTables $Paths)
+    $at = ConvertFrom-OmMark $Mark
+    $out = New-Object System.Collections.ArrayList
+    if (-not $tables.Count) { return @{ Mark = $Mark; Messages = @() } }
+    if (-not $at) {
+        $last = $tables[-1]
+        $max = @(Invoke-OmQuery $Paths.Log "select coalesce(max(log_id), 0) as m from `"$last`"")[0].m
+        return @{ Mark = "$last`:$max"; Messages = @() }
+    }
+    $newMark = $Mark
+    foreach ($t in @($tables | Where-Object { $_ -ge $at.Table })) {
+        $after = if ($t -eq $at.Table) { $at.Id } else { 0 }
+        $rows = @(Invoke-OmQuery $Paths.Log "select $OmColumns from `"$t`" where log_id > @id order by log_id limit 500" @{ id = $after })
+        foreach ($r in $rows) {
+            $m = ConvertTo-OmMessage $r $t $Rooms
+            $newMark = "$t`:$($m.LogId)"
+            if ($m.Received -and ($m.Text -or $m.IsFile)) { [void]$out.Add($m) }
+        }
+    }
+    @{ Mark = $newMark; Messages = $out.ToArray() }
+}
+
+# the messages you received in the last $Days days and have not read yet
+function Get-OmUnread($Paths, [int]$Days, [hashtable]$Rooms) {
+    $since = (Get-Date).Date.AddDays(-[Math]::Max(0, $Days))
+    $first = Get-OmTableName $since
+    $out = New-Object System.Collections.ArrayList
+    foreach ($t in @(Get-OmTables $Paths | Where-Object { $_ -ge $first })) {
+        $rows = @(Invoke-OmQuery $Paths.Log "select $OmColumns from `"$t`" where type = 'R' and is_unread = 1 and created_date >= @d order by log_id limit 500" @{ d = $since.ToString('yyyy-MM-dd') })
+        foreach ($r in $rows) { $m = ConvertTo-OmMessage $r $t $Rooms; if ($m.Text -or $m.IsFile) { [void]$out.Add($m) } }
+    }
+    $out.ToArray()
+}
+
+# how many of these messages ('M202612:645', ...) are still unread
+function Get-OmUnreadCount($Paths, [string[]]$Ids) {
+    $n = 0
+    $byTable = @{}
+    foreach ($id in @($Ids)) { if ($id -match '^(M\d{6}):(\d+)$') { if (-not $byTable[$Matches[1]]) { $byTable[$Matches[1]] = @() }; $byTable[$Matches[1]] += [long]$Matches[2] } }
+    $have = @(Get-OmTables $Paths)
+    foreach ($t in $byTable.Keys) {
+        if ($have -notcontains $t) { continue }
+        $n += [int]@(Invoke-OmQuery $Paths.Log "select count(*) as n from `"$t`" where is_unread = 1 and log_id in ($($byTable[$t] -join ','))")[0].n
+    }
+    $n
+}

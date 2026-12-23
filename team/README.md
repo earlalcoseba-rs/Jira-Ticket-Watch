@@ -43,6 +43,15 @@ Monday to Friday at 8:00 AM you get a list of all your open tickets. If your PC 
 - **Waiting on you:** the newest comment is from someone else, so the next move is probably yours.
 - Open it any time with **Daily brief…** in the tray menu. It opens in a window with three tabs: **Daily brief**, **My weekly progress** and **My monthly progress**.
 
+## Output Messenger messages (optional)
+If you use Output Messenger, the app can also show your unread chat messages. It is off until you turn it on: tray icon > **Settings…** > **Output Messenger** > **Show my unread Output Messenger messages**.
+- A message you haven't read yet shows as a **purple card**, so you can tell it from a Jira update at a glance. One card per person or room.
+- The card closes by itself once you read the message in Output Messenger. **Open chat** brings Output Messenger to the front.
+- **You need to be signed in to Output Messenger.** If you sign out of it or close it, the purple cards and the chat messages in the briefing and Recent updates are hidden within about a minute, and they come back when you sign in again.
+- **Suggested replies:** the card offers a few short replies, like "Sure, give me 5 minutes." Click one and it is copied and Output Messenger opens; paste it in the chat with Ctrl+V and send. They are ready-made replies chosen from the words of the message, so check that one fits before you send it.
+- The morning briefing lists who has unread messages for you, and **Recent updates** shows the messages in purple.
+- It only reads the messages Output Messenger has saved on your own PC. It doesn't send anything, and it needs no password.
+
 ## Staying on track
 - **Later:** on any card, puts it away and brings it back when you choose: in 30 minutes, 1 or 2 hours, this afternoon, or the next workday at 9 AM. If someone updates that ticket in the meantime, it comes back right away. Tray icon > **Reminders** lists what's waiting.
 - **Focus:** tray icon > **Focus** > 25, 45 or 90 minutes. Cards step aside and new updates wait until the time is up, except urgent ones: @mentions, tickets newly assigned to you, top priority, or due today. A bar in the corner shows the time left. When it's done, everything that waited shows at once.

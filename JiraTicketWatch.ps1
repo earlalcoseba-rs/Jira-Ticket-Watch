@@ -14,7 +14,8 @@
   Files
     JiraTicketWatch.ps1        this app
     JiraEvents.ps1             which Jira updates become notifications (tested by tests\JiraEvents.Tests.ps1)
-    settings.json             your settings (created on first run, safe to edit)
+    OutputMessenger.ps1        reads your Output Messenger messages, if you use it (tested by tests\OutputMessenger.Tests.ps1)
+    settings.json            your settings (created on first run, safe to edit)
     seed-tickets.json          your tickets as of 2026-12-16, used on first run only
     %LOCALAPPDATA%\JiraTicketWatch\
         tickets.json           the live list of your tickets
@@ -26,6 +27,7 @@
   Run it:   Start Jira Ticket Watch.cmd
   Test it:  powershell -NoProfile -ExecutionPolicy Bypass -File JiraTicketWatch.ps1 -Once -LookbackHours 24
   Sample:   ... -TestToast                              (one sample card in the running app)
+            ... -TestChat                               (one sample Output Messenger card, the purple kind)
   Re-send:  ... -Once -LookbackHours 2 -OnlyKey REP-1941   (a missed notification, as a card)
   Briefing: ... -Briefing                                (open it now)   ... -Once -Briefing (print it)
   Settings: ... -ShowSettings                            (open the settings window in the running app)
@@ -36,6 +38,7 @@ param(
     [double]$LookbackHours = 1, # with -Once: how far back to scan
     [switch]$NoToast,           # with -Once: print only, no notifications
     [switch]$TestToast,         # show one sample notification and exit
+    [switch]$TestChat,          # show one sample Output Messenger card (purple) in the running app and exit (2026-12-23)
     [string]$OnlyKey,           # with -Once: only this ticket, e.g. REP-1941 (re-sends a missed notification)
     [switch]$Briefing,          # open today's briefing in the running app; with -Once: print its rows instead
     [switch]$ShowSettings,      # open the settings window in the running app (2026-12-17)
@@ -130,12 +133,17 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.3.0'   # 2026-12-17: Your progress (week and month to date, past periods)
 # $AppVersion = '1.3.1'   # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
 # $AppVersion = '1.4.0'   # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
-$AppVersion = '1.4.1'     # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
+# $AppVersion = '1.4.1'   # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
+$AppVersion = '1.5.0'     # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
 
 . (Join-Path $AppDir 'JiraEvents.ps1')   # which Jira updates become notifications, and why
+# 1.5.0 (2026-12-23): Output Messenger messages. The file is optional: without it the app works as before.
+$OmScript = Join-Path $AppDir 'OutputMessenger.ps1'
+$script:OmLoaded = Test-Path $OmScript
+if ($script:OmLoaded) { . $OmScript } else { function Test-OmEvent($e) { $false } }
 
 # first run on a PC that had Jira Mail Watcher: bring over its settings, token, ticket list and history
 function Copy-FromMailWatcher {
@@ -191,12 +199,17 @@ $Defaults = [ordered]@{
     UpdateCheckHours              = 6
     # 1.3.0, Your progress: which tickets are documentation (Confluence pages you create count too)
     DocumentationJql              = 'summary ~ "documentation"'
+    # 1.5.0 (2026-12-23): Output Messenger. Off until you turn it on in Settings, because it reads your own chat
+    # messages from this PC. Does nothing on a PC without Output Messenger.
+    OutputMessenger               = $false    # unread messages as purple cards, in Recent updates and in the briefing
+    OutputMessengerDays           = 14        # the briefing lists unread messages from this many days back
+    OutputMessengerReplies        = $true     # suggested replies on the purple cards: click one to copy it (stock replies, no AI)
 }
 
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     if (Test-Path $SettingsPath) {
         $file = Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json
         foreach ($p in $file.PSObject.Properties) { if (-not $p.Name.StartsWith('_')) { $s[$p.Name] = $p.Value } }
@@ -456,6 +469,7 @@ function Get-State {
         if ($st.LastScanUtc) { $script:LastScanUtc = ([datetime]::Parse($st.LastScanUtc, $null, 'RoundtripKind')).ToUniversalTime() }
         if ($st.Shown) { foreach ($p in $st.Shown.PSObject.Properties) { $script:Shown[$p.Name] = $p.Value } }
         if ($st.LastBriefing) { $script:LastBriefing = [string]$st.LastBriefing }
+        if ($st.OmMark) { $script:OmMark = [string]$st.OmMark }   # 1.5.0: where the Output Messenger log had been read up to
     }
 }
 
@@ -463,7 +477,8 @@ function Save-State {
     if ($script:DryRun) { return }
     $cut = (Get-Date).AddDays(-30)
     foreach ($k in @($script:Shown.Keys)) { try { if ([datetime]$script:Shown[$k] -lt $cut) { $script:Shown.Remove($k) } } catch { $script:Shown.Remove($k) } }
-    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing }
+    # $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing }   # before 2026-12-23
+    $o = [ordered]@{ LastScanUtc = $script:LastScanUtc.ToString('o'); Shown = $script:Shown; LastBriefing = [string]$script:LastBriefing; OmMark = [string]$script:OmMark }
     ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $StatePath
 }
 
@@ -474,9 +489,14 @@ function Add-History($e) {
         $old = @(Import-Csv -Encoding UTF8 $HistoryPath | Select-Object *, @{ n = 'Comment'; e = { '' } })
         $old | Export-Csv -Path $HistoryPath -NoTypeInformation -Encoding UTF8
     }
+    # 1.5.0: an Output Messenger message goes in as 'Chat' with the person or room under Summary; its EntryId starts
+    # with om:, which is how Recent updates knows to color it
+    $om = Test-OmEvent $e
     [pscustomobject]@{
-        Time = $e.Time.ToString('yyyy-MM-dd HH:mm'); Key = $e.Key; From = $e.Actor; What = $e.What
-        Changes = ($e.Changes -join ' | '); Why = $e.Reason; Summary = $e.Summary; EntryId = $e.EntryId; Url = $e.Url
+        # Time = $e.Time.ToString('yyyy-MM-dd HH:mm'); Key = $e.Key; From = $e.Actor; What = $e.What   # before 2026-12-23
+        # Changes = ($e.Changes -join ' | '); Why = $e.Reason; Summary = $e.Summary; EntryId = $e.EntryId; Url = $e.Url
+        Time = $e.Time.ToString('yyyy-MM-dd HH:mm'); Key = $(if ($om) { 'Chat' } else { $e.Key }); From = $e.Actor; What = $e.What
+        Changes = ($e.Changes -join ' | '); Why = $e.Reason; Summary = $(if ($om) { "Output Messenger $Dot $($e.Title)" } else { $e.Summary }); EntryId = $e.EntryId; Url = $e.Url
         Comment = (Get-CommentText $e)
     } | Export-Csv -Path $HistoryPath -Append -NoTypeInformation -Encoding UTF8
 }
@@ -623,6 +643,9 @@ function Set-Palette {
             ButtonBack = & $c 58 58 60; ButtonBorder = & $c 72 72 74; ButtonText = & $c 245 245 247
             Pill = & $c 72 72 74; CloseBack = & $c 72 72 74; CloseFore = & $c 229 229 234
             NoneBack = & $c 58 58 60; NoneFore = & $c 152 152 157; LaterBack = & $c 40 60 84; LaterFore = & $c 200 222 255
+            # 1.5.0: Output Messenger is purple, so it is never taken for a Jira update (blue): accent, card background, text
+            Om = & $c 191 90 242; OmBack = & $c 62 50 76; OmLink = & $c 214 166 255
+            OmChip = & $c 90 70 110   # a suggested reply on the card
         }
     }
     else {
@@ -634,6 +657,8 @@ function Set-Palette {
             ButtonBack = & $c 229 229 234; ButtonBorder = & $c 214 214 219; ButtonText = & $c 29 29 31
             Pill = & $c 229 229 234; CloseBack = & $c 255 255 255; CloseFore = & $c 72 72 74
             NoneBack = & $c 232 232 237; NoneFore = & $c 110 110 115; LaterBack = & $c 222 236 255; LaterFore = & $c 29 29 31
+            Om = & $c 175 82 222; OmBack = & $c 240 230 248; OmLink = & $c 137 58 180   # 1.5.0: Output Messenger purple
+            OmChip = & $c 224 205 240
         }
     }
     $script:CardBorderPen = New-Object Drawing.Pen ($script:P.Border)
@@ -682,6 +707,7 @@ function ConvertTo-PlainEvent($e) {
         Comments = @($e.Comments | Where-Object { $_ } | ForEach-Object { [ordered]@{ Author = $_.Author; Internal = [bool]$_.Internal; Text = $_.Text } })
         Summary = $e.Summary; Reason = $e.Reason; Url = $e.Url; EntryId = $e.EntryId
         Priority = [string]$e.Priority; Due = [string]$e.Due   # 2026-12-17, for Focus mode
+        Source = [string]$e.Source; Title = [string]$e.Title   # 1.5.0: 'om' and the person or room, for Output Messenger cards
     }
 }
 
@@ -695,6 +721,7 @@ function ConvertTo-CardEvent($o) {
         Comments = @($o.Comments | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Author = [string]$_.Author; Internal = [bool]$_.Internal; Text = [string]$_.Text } })
         Summary = [string]$o.Summary; Reason = [string]$o.Reason; Url = [string]$o.Url; EntryId = [string]$o.EntryId; Subject = ''
         Priority = [string]$o.Priority; Due = [string]$o.Due
+        Source = [string]$o.Source; Title = [string]$o.Title   # 1.5.0
     }
 }
 
@@ -737,6 +764,12 @@ function Format-CardTime([datetime]$t) {
 }
 
 function Get-EventText($e) {
+    # 1.5.0: an Output Messenger update is just the messages; in a room each one says who wrote it
+    if (Test-OmEvent $e) {
+        $msgs = @($e.Comments | Where-Object { $_ })
+        $named = ([string]$e.Reason -match 'room') -or (@($msgs | Select-Object -ExpandProperty Author -Unique).Count -gt 1)
+        return ((@($msgs | ForEach-Object { if ($named) { "$($_.Author): $($_.Text)" } else { [string]$_.Text } }) -join "`n") -replace '(\r?\n[ \t]*){3,}', "`n`n").Trim()
+    }
     $parts = @()
     $comments = @($e.Comments | Where-Object { $_ })
     if ($comments.Count) {
@@ -861,13 +894,19 @@ function New-CardForm($card) {
     $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
     $f.BackColor = $script:P.Back; $f.Width = $W; $f.Tag = $card.Key; $f.Text = "$AppName - $($card.Key)"
     $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    # 1.5.0 (2026-12-23): an Output Messenger card is purple (background, icon, button), so it is told from a Jira one at a glance
+    $isOm = Test-OmEvent $last
+    if ($isOm) { $f.BackColor = $script:P.OmBack }
 
     # app icon tile, top left
     $icon = New-Object Windows.Forms.PictureBox
     $icon.SizeMode = 'Zoom'; $icon.Image = $script:AppIconBitmap; $icon.BackColor = [Drawing.Color]::Transparent; $icon.SetBounds(16, 16, 32, 32)
+    if ($isOm) { $icon.Image = Get-OmIconBitmap }
 
     $summary = if ($last.Summary) { $last.Summary } elseif ($script:Tickets[$card.Key]) { $script:Tickets[$card.Key].Summary } else { '' }
-    $title = New-CardLabel $(if ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }) (Get-UiFont Semibold 10.5) ($script:P.Title)
+    # $title = New-CardLabel $(if ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }) (Get-UiFont Semibold 10.5) ($script:P.Title)   # before 2026-12-23
+    $titleText = if ($isOm) { $(if ($last.Title) { [string]$last.Title } else { ([string]$card.Key) -replace '^OM:', '' }) } elseif ($summary) { "$($card.Key) $Dot $summary" } else { $card.Key }
+    $title = New-CardLabel $titleText (Get-UiFont Semibold 10.5) ($script:P.Title)
     $title.AutoEllipsis = $true; $title.Cursor = 'Hand'; $title.SetBounds($tx, 13, $iw - 76, 22)
     $title.add_Click({ Open-CardTicket (Get-CardKey $this) })
 
@@ -877,8 +916,13 @@ function New-CardForm($card) {
     $time.TextAlign = 'MiddleRight'; $time.SetBounds($W - 18 - 74, 13, 74, 22)
 
     $metaText = if ($ev.Count -gt 1) { "$($last.Reason) $Dot $($ev.Count) updates" } else { $last.Reason }
+    if ($isOm) {
+        $n = @($ev | ForEach-Object { $_.Comments } | Where-Object { $_ }).Count
+        $metaText = "$($last.Reason) $Dot $n unread $(if ($n -eq 1) { 'message' } else { 'messages' })"
+    }
     if ($card.Reminder) { $metaText = "Reminder $Dot $metaText" }   # 2026-12-17: back from Remind me later
-    $meta = New-CardLabel $metaText (Get-UiFont Text 9) ($script:P.Muted)
+    # $meta = New-CardLabel $metaText (Get-UiFont Text 9) ($script:P.Muted)   # before 2026-12-23
+    $meta = New-CardLabel $metaText $(if ($isOm) { Get-UiFont Semibold 9 } else { Get-UiFont Text 9 }) $(if ($isOm) { $script:P.OmLink } else { $script:P.Muted })
     $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $iw, 18)
 
     $full  = Get-CardText $card
@@ -914,7 +958,8 @@ function New-CardForm($card) {
     # $f.Height = $y + 28 + 16
     # 2026-12-17: your next-step note for the ticket (or a link to add one), then Open ticket / Show more / Later
     $y = 58 + $panelH + 10
-    if ($card.Key -ne 'PREVIEW') {
+    # if ($card.Key -ne 'PREVIEW') {   # before 2026-12-23
+    if ($card.Key -ne 'PREVIEW' -and -not $isOm) {   # next-step notes are for tickets
         $note = Get-NextStep $card.Key
         if ($note) {
             $nb = New-NoteBox "Next step: $note" $tx $y $iw
@@ -927,8 +972,31 @@ function New-CardForm($card) {
             $f.Controls.Add($add); $y += 24
         }
     }
+    # 2026-12-23: suggested replies on an Output Messenger card, picked from the newest message by simple rules
+    # (Get-OmReplySuggestions in OutputMessenger.ps1). Clicking one copies it and brings Output Messenger to the front,
+    # for you to paste and send: this app cannot send a message itself.
+    if ($isOm -and $script:OmLoaded -and $script:S.OutputMessengerReplies) {
+        $newest = @($last.Comments | Where-Object { $_ })[-1]
+        $replies = @(Get-OmReplySuggestions ([string]$newest.Text))
+        if ($replies.Count) {
+            $capText = if ($card.Copied) { 'Copied. Paste it in the chat with Ctrl+V.' } else { 'Suggested replies (click one to copy it):' }
+            $cap = New-CardLabel $capText (Get-UiFont Text 8.5) $(if ($card.Copied) { $script:P.OmLink } else { $script:P.Muted })
+            $cap.SetBounds($tx, $y - 4, $iw, 18); $f.Controls.Add($cap); $y += 18
+            $cx = $tx; $chipFont = Get-UiFont Text 9
+            foreach ($reply in $replies) {
+                $chipW = [Math]::Min($iw, [Windows.Forms.TextRenderer]::MeasureText($reply, $chipFont).Width + 18)
+                if ($cx -gt $tx -and ($cx + $chipW) -gt ($tx + $iw)) { $cx = $tx; $y += 30 }   # next line
+                $chip = New-PillButton $reply $script:P.OmChip $script:P.OmLink $chipFont $cx $y $chipW 24
+                $chip.Tag.Reply = $reply
+                $chip.add_Click({ Copy-OmReply (Get-CardKey $this) $this.Tag.Reply })
+                $f.Controls.Add($chip); $cx += $chipW + 6
+            }
+            $y += 24 + 12
+        }
+    }
     $bx = $tx
-    $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $bx $y 100 28
+    # $open = New-PillButton 'Open ticket' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) $bx $y 100 28   # before 2026-12-23
+    $open = New-PillButton $(if ($isOm) { 'Open chat' } else { 'Open ticket' }) $(if ($isOm) { $script:P.Om } else { $script:P.Accent }) ([Drawing.Color]::White) (Get-UiFont Semibold 9) $bx $y 100 28
     $open.add_Click({ Open-CardTicket (Get-CardKey $this) })
     $f.Controls.Add($open); $bx += 108
     if ($short.Cut -or $card.Expanded) {
@@ -945,6 +1013,8 @@ function New-CardForm($card) {
     Set-CardShape $f
     $close = New-CloseCircle { Remove-Card (Get-CardKey $this) }
     $f.Controls.AddRange(@($close, $icon, $title, $time, $meta, $panel))   # first added is on top: the x sits over the icon's corner
+    # 1.5.0: buttons and the x paint the card's color behind their rounded corners; on a purple card that is the purple
+    if ($isOm) { foreach ($c in @($f.Controls)) { if ($c -is [Windows.Forms.Label] -and $c.BackColor -eq $script:P.Back) { $c.BackColor = $f.BackColor } } }
     Register-CloseHover $f $close
     $f
 }
@@ -988,6 +1058,7 @@ function Add-Cards($events, [switch]$Quiet, [switch]$Urgent) {
         else { [void]$script:CardOrder.Remove($k) }
         if ($Urgent) { $card.FocusShow = $true }
         [void]$card.Events.Add($e)
+        $card.Copied = ''                                   # 2026-12-23: a new message gets its own suggested replies
         [void]$script:CardOrder.Add($k)                     # newest card goes on top
         if ($card.Form) { Remove-CardForm $card }           # rebuilt with the new update
     }
@@ -1359,12 +1430,19 @@ function Switch-CardExpanded([string]$k) {
 function Open-CardTicket([string]$k) {
     $card = $script:CardMap[$k]
     if (-not $card) { return }
-    Open-Url (@($card.Events)[-1].Url)
+    # Open-Url (@($card.Events)[-1].Url)   # before 2026-12-23
+    if (Test-OmEvent @($card.Events)[-1]) { Open-OutputMessenger } else { Open-Url (@($card.Events)[-1].Url) }   # 1.5.0
     Remove-Card $k          # opening the ticket counts as reading it
 }
 
 function Update-CardStack {
     $keys = @($script:CardOrder)
+    # 2026-12-23: signed out of Output Messenger, its cards are kept but not shown (they come back when you sign in)
+    if ($keys.Count -and (Test-OmHidden)) {
+        $omKeys = @($keys | Where-Object { Test-OmEvent @($script:CardMap[$_].Events)[-1] })
+        foreach ($k in $omKeys) { $c = $script:CardMap[$k]; if ($c.Form -and -not $c.Form.IsDisposed -and $c.Form.Visible) { $c.Form.Hide() } }
+        $keys = @($keys | Where-Object { $omKeys -notcontains $_ })
+    }
     if (Test-QuietTime) {
         # Do not disturb, a presentation or a full-screen app: keep the cards and show them afterwards
         foreach ($k in $keys) { $c = $script:CardMap[$k]; if ($c.Form) { $c.Form.Hide() } }
@@ -1480,6 +1558,284 @@ function Invoke-CardTick {
         Invoke-BriefingTick
     }
     catch { Write-Log "Card tick failed: $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------- Output Messenger (added 2026-12-23, version 1.5.0)
+# With OutputMessenger turned on in Settings, each check also reads the Output Messenger log on this PC (read-only,
+# see OutputMessenger.ps1). A message you received and have not read yet becomes a purple card, one card per person
+# or room, and a row in Recent updates. The card closes by itself once you have read the message in Output Messenger.
+# The briefing and the Daily brief tab list who has unread messages for you. No sound: Output Messenger made its own.
+# In Focus mode the cards wait for the end, like other updates. With NotificationStyle 'toasts' no card or toast is
+# shown (Output Messenger already showed its own), only the row in Recent updates.
+$script:OmMark     = ''                    # where the log had been read up to, e.g. M202612:648 (kept in state.json)
+$script:OmPaths    = $null
+$script:OmPathsAt  = [datetime]::MinValue
+$script:OmRooms    = @{}
+$script:OmRoomsAt  = [datetime]::MinValue
+$script:OmConvs    = $null                 # who has unread messages for you (for the briefing); $null = not read yet
+$script:OmSig      = ''
+$script:OmProblem  = ''
+$OmSqliteDir       = Join-Path $StateDir 'sqlite'
+$OmListColor       = [Drawing.Color]::FromArgb(137, 58, 180)   # purple text in Recent updates (a plain white list in both themes)
+
+function Test-OmOn { [bool]$script:OmLoaded -and [bool]$script:S.OutputMessenger }
+
+# 2026-12-23: messages are shown only while you are signed in to Output Messenger (Test-OmSignedIn in
+# OutputMessenger.ps1: it is running in your Windows session and connected to its server). Signed out, the purple
+# cards are hidden, the briefing says to sign in, Recent updates leaves the chat rows out and the log is not read.
+# They come back when you sign in. One failed check is let pass (Output Messenger reconnecting), so it takes two
+# checks in a row, about a minute, before the messages are hidden; when the app starts it is decided at once.
+$script:OmSignedIn  = $null                # $null = not checked yet
+$script:OmOutChecks = 0
+
+function Test-OmHidden {
+    if (-not (Test-OmOn)) { return $false }
+    if ($null -eq $script:OmSignedIn) {
+        $script:OmSignedIn = [bool](Test-OmSignedIn)
+        if (-not $script:OmSignedIn) { Write-Log 'Output Messenger: you are not signed in to it, so its messages are hidden until you sign in' }
+    }
+    -not $script:OmSignedIn
+}
+
+# the Recent updates list is drawn again, with or without the chat rows
+function Reset-OmRecentList {
+    if ($script:RecentList -and -not $script:RecentList.IsDisposed) { $script:RecentList.Tag = $null; Update-RecentList }
+}
+
+# part of every check: $true when signed in. Hides or brings back the messages when that changes.
+function Update-OmSignIn {
+    $was = $script:OmSignedIn
+    if (Test-OmSignedIn) {
+        $script:OmOutChecks = 0; $script:OmSignedIn = $true
+        if ($was -eq $false) {
+            Write-Log 'Output Messenger: signed in again, showing your messages'
+            if ($script:IsMainApp) { Reset-OmRecentList; Update-CardStack }
+        }
+        return $true
+    }
+    $script:OmOutChecks++
+    if ($null -eq $was -or ($was -and $script:OmOutChecks -ge 2)) {
+        $script:OmSignedIn = $false
+        Write-Log 'Output Messenger: you are not signed in to it, so its messages are hidden until you sign in'
+        if ($script:IsMainApp) { Reset-OmRecentList; Update-CardStack }
+    }
+    if ($script:OmSignedIn -eq $false) { Update-OmUnread $null }   # the briefing shows "sign in" instead of names
+    $false
+}
+
+function Set-OmProblem([string]$m) { if ($m -and $m -ne $script:OmProblem) { Write-Log $m }; $script:OmProblem = $m }
+
+# where the log is; looked for again every 10 minutes (Output Messenger installed since, or another account signed in)
+function Get-OmPaths {
+    if (-not (Test-OmOn)) { return $null }
+    if (((Get-Date) - $script:OmPathsAt).TotalMinutes -lt 10) { return $script:OmPaths }
+    $script:OmPathsAt = Get-Date
+    try {
+        if (-not (Initialize-OmSqlite $OmSqliteDir)) { $script:OmPaths = $null; Set-OmProblem 'Output Messenger is turned on in Settings, but it is not installed on this PC'; return $null }
+        $p = Find-OmProfile
+        if (-not $p) { $script:OmPaths = $null; Set-OmProblem 'Output Messenger is turned on in Settings, but it has saved no messages on this PC yet'; return $null }
+        if (-not $script:OmPaths -or $script:OmPaths.Log -ne $p.Log) { Write-Log 'Output Messenger: reading your messages from its log on this PC'; $script:OmRoomsAt = [datetime]::MinValue }
+        $script:OmPaths = $p
+    }
+    catch { $script:OmPaths = $null; Set-OmProblem "Output Messenger could not be read: $($_.Exception.Message)" }
+    $script:OmPaths
+}
+
+function Get-OmRoomNames($p) {
+    if (((Get-Date) - $script:OmRoomsAt).TotalMinutes -ge 10) { $script:OmRooms = Get-OmRooms $p; $script:OmRoomsAt = Get-Date }
+    $script:OmRooms
+}
+
+# new messages become history rows and, in the tray app, purple cards
+function Send-OmNotifications($events) {
+    $events = @($events | Where-Object { $_ })
+    if (-not $events.Count) { return }
+    foreach ($e in $events) { Add-History $e }
+    if ($script:Paused -or -not $script:IsMainApp) { return }
+    if ($script:S.NotificationStyle -eq 'toasts' -or -not $script:CardsAvailable) { return }
+    if ($script:Focus) {
+        foreach ($e in $events) { [void]$script:Focus.Held.Add($e) }
+        Save-Focus; Update-FocusBar; Update-CardStack
+        return
+    }
+    Add-Cards $events -Quiet
+}
+
+# a card whose messages you have all read in Output Messenger closes by itself (not one you asked to be reminded of)
+function Close-ReadOmCards($p) {
+    if (-not $script:IsMainApp) { return }
+    foreach ($k in @($script:CardOrder)) {
+        $card = $script:CardMap[$k]
+        if (-not $card -or $card.Reminder -or -not (Test-OmEvent @($card.Events)[-1])) { continue }
+        $ids = @($card.Events | ForEach-Object { Get-OmEventIds $_ })
+        if ($ids.Count -and (Get-OmUnreadCount $p $ids) -eq 0) { Remove-Card $k }
+    }
+}
+
+# who has unread messages for you; the briefing and the Daily brief tab are drawn again when that changes
+function Update-OmUnread($p) {
+    $convs = @()
+    if ($p) { $convs = @(Group-OmConversation (Get-OmUnread $p ([int]$script:S.OutputMessengerDays) (Get-OmRoomNames $p))) }
+    # $sig = if ($p) { 'on:' + ((@($convs | ForEach-Object { $_.Messages } | ForEach-Object { $_.Id }) | Sort-Object) -join ',') } else { '' }   # before the sign-in check (2026-12-23)
+    $sig = if ($p) { 'on:' + ((@($convs | ForEach-Object { $_.Messages } | ForEach-Object { $_.Id }) | Sort-Object) -join ',') } elseif (Test-OmHidden) { 'out' } else { '' }
+    $script:OmConvs = if ($p) { $convs } else { $null }
+    if ($sig -eq $script:OmSig) { return }
+    $script:OmSig = $sig
+    if (-not $script:IsMainApp) { return }
+    if ((Test-BriefingOpen) -and $script:BriefingRows) {
+        $old = $script:BriefingForm
+        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack
+    }
+    Update-HubTab 'brief'
+}
+
+# part of every check (Invoke-Check). A problem here never stops the Jira check.
+function Invoke-OmCheck {
+    try {
+        $p = Get-OmPaths
+        if (-not $p) { Update-OmUnread $null; return }
+        if (-not (Update-OmSignIn)) { return }   # 2026-12-23: nothing is read or shown while you are signed out of Output Messenger
+        $rooms = Get-OmRoomNames $p
+        $res = Get-OmNewMessages $p ([string]$script:OmMark) $rooms
+        $script:OmMark = [string]$res.Mark
+        # only what is still unread, and nothing older than the app catches up on after being closed
+        $cut = (Get-Date).AddHours(-[Math]::Max(1, [double]$script:S.CatchUpHours))
+        $new = @($res.Messages | Where-Object { $_.Unread -and $_.Time -ge $cut })
+        if ($new.Count) { Send-OmNotifications @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ }) }
+        Close-ReadOmCards $p
+        Update-OmUnread $p
+        $script:OmProblem = ''
+    }
+    catch { Set-OmProblem "Output Messenger check failed: $($_.Exception.Message)" }
+}
+
+# brings Output Messenger's window to the front (or starts it)
+function Open-OutputMessenger {
+    try {
+        if (-not ('JMW.OmWin' -as [type])) {
+            Add-Type -Namespace JMW -Name OmWin -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+'@
+        }
+        $proc = @(Get-Process OutputMessenger -ErrorAction SilentlyContinue | Sort-Object StartTime)[0]
+        if ($proc -and $proc.MainWindowHandle -ne [IntPtr]::Zero) {
+            if ([JMW.OmWin]::IsIconic($proc.MainWindowHandle)) { [void][JMW.OmWin]::ShowWindow($proc.MainWindowHandle, 9) }   # 9 = restore
+            [void][JMW.OmWin]::SetForegroundWindow($proc.MainWindowHandle)
+            return
+        }
+        # no window to bring forward (closed to the tray, or not running): starting it shows it
+        $exe = if ($proc -and $proc.Path) { $proc.Path } elseif ($script:OmLoaded -and (Get-OmProgramDir)) { Join-Path (Get-OmProgramDir) 'OutputMessenger.exe' } else { '' }
+        if ($exe -and (Test-Path $exe)) { Start-Process $exe }
+    }
+    catch { Write-Log "Could not open Output Messenger: $($_.Exception.Message)" }
+}
+
+# a suggested reply was clicked on a card: it goes to the clipboard and Output Messenger comes to the front. The card
+# stays, saying it was copied, and closes by itself once the message is read there.
+function Copy-OmReply([string]$k, [string]$Text) {
+    if (-not $Text) { return }
+    try { [Windows.Forms.Clipboard]::SetText($Text) }
+    catch { Write-Log "Could not copy the reply: $($_.Exception.Message)"; return }
+    $card = $script:CardMap[$k]
+    if ($card) { $card.Copied = $Text; Remove-CardForm $card }
+    Open-OutputMessenger
+    Update-CardStack
+}
+
+# the icon tile on an Output Messenger card: a purple square with a white speech bubble
+function Get-OmIconBitmap {
+    if ($script:OmIcon -and $script:OmIconTheme -eq $script:ThemeApplied) { return $script:OmIcon }
+    $bmp = New-Object Drawing.Bitmap 64, 64
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $purple = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(255, $script:P.Om.R, $script:P.Om.G, $script:P.Om.B))
+    $white  = New-Object Drawing.SolidBrush ([Drawing.Color]::White)
+    $g.FillPath($purple, (Get-RoundPath 62 62 14))
+    $bubble = Get-RoundPath 38 26 9
+    $move = New-Object Drawing.Drawing2D.Matrix; $move.Translate(12, 14); $bubble.Transform($move)
+    $g.FillPath($white, $bubble)
+    $g.FillPolygon($white, [Drawing.Point[]]@((New-Object Drawing.Point 20, 36), (New-Object Drawing.Point 20, 50), (New-Object Drawing.Point 34, 38)))
+    foreach ($x in 22, 29, 36) { $g.FillEllipse($purple, $x, 24, 5, 5) }
+    $g.Dispose()
+    $script:OmIcon = $bmp; $script:OmIconTheme = $script:ThemeApplied
+    $bmp
+}
+
+# The Output Messenger part of the briefing: a purple heading, then a line per person or room with unread messages.
+# $W is the width it may fill. Returns @{ Panel; Height } or $null when Output Messenger is off or not read yet.
+function New-OmBriefPanel([int]$W) {
+    # if (-not (Test-OmOn) -or $null -eq $script:OmConvs) { return $null }   # before the sign-in check (2026-12-23)
+    if (-not (Test-OmOn)) { return $null }
+    if (Test-OmHidden) {
+        # signed out of Output Messenger: one line saying so, and no names or messages
+        $pad = 20
+        $p = New-Object Windows.Forms.Panel; $p.BackColor = $script:P.Back
+        $head = New-CardLabel "Output Messenger $Dot sign in to Output Messenger to see your messages here" (Get-UiFont Semibold 9.5) ($script:P.Muted)
+        $head.TextAlign = 'MiddleLeft'; $head.SetBounds($pad - 2, 6, $W - 2 * $pad - 100, 22)
+        $open = New-CardLabel 'Open chat' (Get-UiFont Semibold 9) ($script:P.OmLink)
+        $open.TextAlign = 'MiddleRight'; $open.SetBounds($W - $pad - 100 + 4, 6, 100, 22); $open.Cursor = 'Hand'
+        $open.add_Click({ Open-OutputMessenger })
+        $p.Controls.AddRange(@($head, $open))
+        $p.Size = New-Object Drawing.Size $W, 36
+        return @{ Panel = $p; Height = 36 }
+    }
+    if ($null -eq $script:OmConvs) { return $null }
+    $convs = @($script:OmConvs); $pad = 20
+    $p = New-Object Windows.Forms.Panel; $p.BackColor = $script:P.Back
+    $tip = New-Object Windows.Forms.ToolTip; $tip.ShowAlways = $true; $tip.AutoPopDelay = 30000; $tip.InitialDelay = 400
+    $p.Tag = $tip   # keeps the tooltips alive with the panel
+    $headColor = if ($convs.Count) { $script:P.OmLink } else { $script:P.Muted }
+    $head = New-CardLabel "Output Messenger $Dot $(Get-OmSummaryLine $convs $Dot)" (Get-UiFont Semibold 9.5) $headColor
+    $head.TextAlign = 'MiddleLeft'; $head.SetBounds($pad - 2, 6, $W - 2 * $pad - 100, 22)
+    $open = New-CardLabel 'Open chat' (Get-UiFont Semibold 9) ($script:P.OmLink)
+    $open.TextAlign = 'MiddleRight'; $open.SetBounds($W - $pad - 100 + 4, 6, 100, 22); $open.Cursor = 'Hand'
+    $open.add_Click({ Open-OutputMessenger })
+    $p.Controls.AddRange(@($head, $open))
+    $y = 32
+    $nameFont = Get-UiFont Semibold 9.5; $textFont = Get-UiFont Text 9
+    foreach ($c in @($convs | Select-Object -First 4)) {
+        $row = New-Object Windows.Forms.Panel; $row.SetBounds(0, $y, $W, 24); $row.BackColor = $script:P.Back; $row.Cursor = 'Hand'
+        $bar = New-Object Windows.Forms.Panel; $bar.BackColor = $script:P.Om; $bar.SetBounds(0, 1, 6, 22)
+        $nameText = if ($c.Count -gt 1) { "$($c.Name) ($($c.Count))" } else { [string]$c.Name }
+        $nw = [Math]::Min(260, [Windows.Forms.TextRenderer]::MeasureText($nameText, $nameFont).Width + 14)   # Get-FitText keeps 8 px of the width free
+        $name = New-CardLabel (Get-FitText $nameText $nameFont $nw) $nameFont ($script:P.Text)
+        $name.TextAlign = 'MiddleLeft'; $name.SetBounds(18, 1, $nw, 22)
+        $lastText = "$(Format-WhenShort $c.LastTime): $(if ($c.IsRoom) { "$($c.LastFrom): " })$($c.LastText)"
+        $tw = $W - (18 + $nw + 6) - 16
+        $last = New-CardLabel (Get-FitText $lastText $textFont $tw) $textFont ($script:P.Last)
+        $last.TextAlign = 'MiddleLeft'; $last.SetBounds(18 + $nw + 6, 1, $tw, 22)
+        $all = (@($c.Messages | ForEach-Object { "$($_.Time.ToString('MMM d, h:mm tt'))  $(if ($c.IsRoom) { "$($_.From): " })$($_.Text)" }) -join "`n")
+        if ($all.Length -gt 900) { $all = $all.Substring(0, 897) + '...' }
+        foreach ($ctl in @($row, $bar, $name, $last)) { $ctl.Cursor = 'Hand'; $ctl.add_Click({ Open-OutputMessenger }); $tip.SetToolTip($ctl, (($all -replace '(.{1,90})(\s|$)', "`$1`n").Trim())) }
+        $row.Controls.AddRange(@($bar, $name, $last))
+        $p.Controls.Add($row)
+        $y += 24
+    }
+    if ($convs.Count -gt 4) {
+        $more = New-CardLabel "+$($convs.Count - 4) more in Output Messenger" (Get-UiFont Text 8.5) ($script:P.Muted)
+        $more.SetBounds(18, $y + 2, $W - 36, 18); $p.Controls.Add($more); $y += 22
+    }
+    $y += 8
+    $p.Size = New-Object Drawing.Size $W, $y
+    @{ Panel = $p; Height = $y }
+}
+
+# the same, as lines of text (for ... -Once and ... -Once -Briefing)
+function Get-OmBriefText {
+    if (-not (Test-OmOn)) { return @('Output Messenger: off (turn it on in Settings)') }
+    $p = Get-OmPaths
+    if (-not $p) { return @("Output Messenger: $(if ($script:OmProblem) { $script:OmProblem } else { 'not found on this PC' })") }
+    if (Test-OmHidden) { return @('Output Messenger: not signed in (sign in to Output Messenger to see your messages)') }   # 2026-12-23
+    $convs = @(Group-OmConversation (Get-OmUnread $p ([int]$script:S.OutputMessengerDays) (Get-OmRoomNames $p)))
+    $lines = @("Output Messenger: $(Get-OmSummaryLine $convs '-')")
+    foreach ($c in $convs) {
+        $t = [string]$c.LastText; if ($t.Length -gt 90) { $t = $t.Substring(0, 87) + '...' }
+        $lines += "  $($c.Name) ($($c.Count)), $(Format-WhenShort $c.LastTime): $(($t -replace '\s+', ' '))"
+    }
+    $lines
 }
 
 # ---------------------------------------------------------------- morning briefing (added 2026-12-16)
@@ -1849,6 +2205,15 @@ function New-BriefingForm($rows) {
     $y += 10
     $sep = New-Object Windows.Forms.Panel; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $f.Controls.Add($sep)
     $y += 1
+
+    # 1.5.0 (2026-12-23): who has unread Output Messenger messages for you, between the summary and the tickets
+    $omp = New-OmBriefPanel ($W - 2)
+    if ($omp) {
+        $omp.Panel.Location = New-Object Drawing.Point 1, $y
+        $f.Controls.Add($omp.Panel); $y += $omp.Height
+        $sepOm = New-Object Windows.Forms.Panel; $sepOm.BackColor = $script:P.Sep; $sepOm.SetBounds(0, $y, $W, 1); $f.Controls.Add($sepOm)
+        $y += 1
+    }
 
     # one row per ticket (1.4.0: built by New-BriefingList, shared with the Daily brief tab)
     $maxList = [int]($wa.Height * 0.85) - $y - 50
@@ -2776,7 +3141,9 @@ function Select-HubTab([string]$Id) {
 
 # what a tab shows; when it hasn't changed, the tab isn't drawn again
 function Get-HubSignature([string]$Id) {
-    if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')" }
+    # if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')" }   # before 2026-12-23
+    # 1.5.0: also drawn again when the unread Output Messenger messages change
+    if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')|$($script:OmSig)" }
     $r = Get-PeriodRange $Id $script:Hub.Offset[$Id]; $key = Get-PeriodKey $r
     $e = if ($script:PeriodCache) { $script:PeriodCache[$key] } else { $null }
     "$key|$(if ($e) { $e.At })|$($script:PeriodErrors[$key])|$(Test-BackgroundBusy 'period' $key)|$(if ($script:OpenCache) { $script:OpenCache.At })|$(Test-BackgroundBusy 'open')"
@@ -2857,6 +3224,13 @@ function Write-BriefTab($p) {
         }
         $y += 8
         $sep = New-Object Windows.Forms.Label; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $p.Controls.Add($sep); $y += 1
+        # 1.5.0 (2026-12-23): unread Output Messenger messages, as in the morning briefing
+        $omp = New-OmBriefPanel $W
+        if ($omp) {
+            $omp.Panel.Location = New-Object Drawing.Point 0, $y
+            $p.Controls.Add($omp.Panel); $y += $omp.Height
+            $sepOm = New-Object Windows.Forms.Label; $sepOm.BackColor = $script:P.Sep; $sepOm.SetBounds(0, $y, $W, 1); $p.Controls.Add($sepOm); $y += 1
+        }
         $bl = New-BriefingList $rows ($W + 2) ($footY - $y)
         $bl.Panel.Location = New-Object Drawing.Point 0, $y
         $p.Controls.Add($bl.Panel)
@@ -3054,6 +3428,8 @@ function Update-RecentList {
     if (Test-Path $HistoryPath) {
         $rows = @(Import-Csv -Encoding UTF8 $HistoryPath)
         [array]::Reverse($rows)
+        # 2026-12-23: signed out of Output Messenger, its rows are left out (they are back when you sign in)
+        if (Test-OmHidden) { $rows = @($rows | Where-Object { -not ([string]$_.EntryId).StartsWith('om:') }) }
         foreach ($r in ($rows | Select-Object -First 300)) {
             $it = New-Object Windows.Forms.ListViewItem ([string]$r.Time)
             $oneLine = ([string]$r.Comment) -replace '\s*\r?\n\s*', ' / '
@@ -3061,10 +3437,16 @@ function Update-RecentList {
             # hover a row to read the whole comment
             $tip = if ($r.Comment) { "$($r.Why)`n`n$($r.Comment)" } else { $r.Why }
             $it.Tag = $r; $it.ToolTipText = $tip
+            if (([string]$r.EntryId).StartsWith('om:')) { $it.ForeColor = $OmListColor }   # 1.5.0: Output Messenger rows are purple
             [void]$lv.Items.Add($it)
         }
     }
     $lv.EndUpdate()
+}
+
+# 1.5.0 (2026-12-23): a row opens its ticket in Jira, or Output Messenger for a chat message
+function Open-RecentRow($r) {
+    if (([string]$r.EntryId).StartsWith('om:')) { Open-OutputMessenger } else { Open-Url $r.Url }
 }
 
 function Show-RecentWindow {
@@ -3089,10 +3471,12 @@ function Show-RecentWindow {
     }
     #>
     $lv.ShowItemToolTips = $true
-    $lv.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-Url $sender.SelectedItems[0].Tag.Url } })
+    # $lv.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-Url $sender.SelectedItems[0].Tag.Url } })   # before 2026-12-23
+    $lv.add_DoubleClick({ param($sender, $evt) if ($sender.SelectedItems.Count) { Open-RecentRow $sender.SelectedItems[0].Tag } })
     $script:RecentList = $lv
     $menu = New-Object Windows.Forms.ContextMenuStrip
-    [void]$menu.Items.Add('Open ticket', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-Url $l.SelectedItems[0].Tag.Url } })
+    # [void]$menu.Items.Add('Open ticket', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-Url $l.SelectedItems[0].Tag.Url } })   # before 2026-12-23
+    [void]$menu.Items.Add('Open', $null, { $l = $script:RecentList; if ($l.SelectedItems.Count) { Open-RecentRow $l.SelectedItems[0].Tag } })
     $lv.ContextMenuStrip = $menu
     $script:RecentForm = $ui.Form   # 2026-12-22
     Update-RecentList
@@ -3291,6 +3675,12 @@ function Show-SettingsWindow {
     $ui.Weekdays = New-SettingsCheck 'Weekdays only (Monday to Friday)' ([bool]$S0.BriefingWeekdaysOnly) $cw
     $y = Add-SettingsRow $f '' $ui.Weekdays $y ''
 
+    # Output Messenger (1.5.0, 2026-12-23): off until you tick it
+    $y = Add-SettingsHeading $f 'Output Messenger' ($y + 6)
+    $ui.Om = New-SettingsCheck 'Show my unread Output Messenger messages' ([bool]$S0.OutputMessenger) $cw
+    $omHint = if ($script:OmLoaded -and (Get-OmProgramDir)) { 'Shown only while you are signed in to Output Messenger.' } else { 'Output Messenger was not found on this PC.' }
+    $y = Add-SettingsRow $f '' $ui.Om $y $omHint
+
     # Appearance
     $y = Add-SettingsHeading $f 'Appearance' ($y + 6)
     $themeIndex = switch (([string]$S0.Theme).ToLower()) { 'light' { 0 } 'dark' { 1 } default { 2 } }
@@ -3405,6 +3795,7 @@ function Save-SettingsWindow($f) {
         BriefingWeekdaysOnly          = [bool]$ui.Weekdays.Checked
         Theme                         = @('light', 'dark', 'system')[$ui.Theme.SelectedIndex]
         AutoUpdate                    = [bool]$ui.AutoUpdate.Checked
+        OutputMessenger               = [bool]$ui.Om.Checked   # 1.5.0
     }
     # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
     if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {
@@ -3423,6 +3814,9 @@ function Save-SettingsWindow($f) {
     $script:S = Get-Settings
     if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
     $f.Close()
+    # 1.5.0: Output Messenger just turned on or off takes effect now, not at the next 10-minute look for its log
+    $script:OmPathsAt = [datetime]::MinValue
+    Invoke-OmCheck
     Update-Theme   # redraws open cards and the briefing with the new theme, solidity and card count
 }
 
@@ -3672,6 +4066,7 @@ function Invoke-Check {
         $events = Invoke-JiraScan $since
         if ($script:ScanOk) { $script:LastScanUtc = $now }   # offline: the next good check covers the gap
         Send-Notifications $events
+        Invoke-OmCheck   # 1.5.0 (2026-12-23): unread Output Messenger messages, when turned on in Settings
         Save-State
         if ((Test-JiraToken) -and (((Get-Date) - $script:LastRefresh).TotalMinutes -ge $script:S.RefreshTicketsEveryMinutes)) {
             $script:LastRefresh = Get-Date      # set first so a failing sync does not retry every check
@@ -3747,8 +4142,26 @@ if ($TestToast) {
     return
 }
 
+# 1.5.0 (2026-12-23): a made-up Output Messenger message, to see the purple card. It has no real message behind it,
+# so it stays until you close it.
+if ($TestChat) {
+    $sample = [pscustomobject]@{
+        Time = Get-Date; Key = 'OM:Sam Sample'; Actor = 'Sam Sample'; What = 'Sent you 2 messages'
+        Changes = @()
+        Comments = @([pscustomobject]@{ Author = 'Sam Sample'; Internal = $false; Text = 'Hi, this is a test of the Output Messenger card, not a real message.' },
+            # [pscustomobject]@{ Author = 'Sam Sample'; Internal = $false; Text = 'Real ones close by themselves once you read the message in Output Messenger. Open chat brings Output Messenger to the front.' })   # before the suggested replies (2026-12-23)
+            [pscustomobject]@{ Author = 'Sam Sample'; Internal = $false; Text = 'Real ones close by themselves once you read the message in Output Messenger. Do you have a minute for a quick call?' })
+        Summary = 'Output Messenger'; Reason = 'Output Messenger (test)'; Subject = ''; EntryId = 'om:test'; Url = ''; Priority = ''; Due = ''
+        Source = 'om'; Title = 'Sam Sample'
+    }
+    if (Test-AppRunning) { Send-ToRunningApp @($sample) }
+    else { 'The tray app is not running. Start it first (Start Jira Ticket Watch.cmd).' }
+    return
+}
+
 if ($Briefing) {
     if ($Once) {
+        Get-OmBriefText   # 1.5.0
         $rows = @(Get-BriefingData)
         Get-BriefingSummary $rows
         $rows | Format-Table -AutoSize -Wrap Key, Priority, @{ n = 'Due'; e = { (Get-DueStyle $_.Due).Text } }, Status, Role, WaitingOnYou, LastWho, @{ n = 'When'; e = { if ($_.LastWhen) { Format-WhenShort $_.LastWhen } } }, @{ n = 'Last'; e = { if ($_.LastText.Length -gt 90) { $_.LastText.Substring(0, 87) + '...' } else { $_.LastText } } } | Out-String -Width 300
@@ -3780,6 +4193,7 @@ if ($Once) {
     if ($OnlyKey) { $events = @($events | Where-Object { $_.Key -eq $OnlyKey }) }
     "Status: $script:Status. Checked Jira since $($since.ToLocalTime()). Would notify $($events.Count):"
     "Jira token set up: $(Test-JiraToken)"
+    Get-OmBriefText   # 1.5.0: what the briefing would say about Output Messenger
     $events | Format-Table -AutoSize -Wrap @{n = 'Time'; e = { $_.Time.ToString('MM-dd HH:mm') } }, Key, Actor, What, @{n = 'Comment'; e = { Get-CommentText $_ 200 } }, @{n = 'Changes'; e = { $_.Changes -join '; ' } }, Reason | Out-String -Width 300
     # only a single ticket is re-sent (since 2026-12-16), so a test scan cannot flood the screen
     if ($OnlyKey -and -not $NoToast) { Send-Notifications $events; Start-Sleep -Seconds 2 }
