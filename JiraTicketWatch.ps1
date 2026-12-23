@@ -136,7 +136,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.3.1'   # 2026-12-21: start at sign-in through Task Scheduler too; on/off in Settings
 # $AppVersion = '1.4.0'   # 2026-12-21: one window with tabs (Daily brief, weekly, monthly); background loading and cache
 # $AppVersion = '1.4.1'   # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
-$AppVersion = '1.5.0'     # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
+# $AppVersion = '1.5.0'   # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
+$AppVersion = '1.5.1'     # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -3213,8 +3214,13 @@ function Show-Hub([string]$Tab = 'brief') {
     $f.Show(); $f.Activate()
 }
 
+# the part of the screen a new window can use: the screen the mouse is on, without the taskbar
+# (2026-12-23: one function for it, so the windows can be tried at a laptop's size)
+function Get-CursorWorkArea { [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea }
+
 function New-HubForm {
-    $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    # $wa = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea   # before 2026-12-23
+    $wa = Get-CursorWorkArea
     $W = $HubW; $H = [Math]::Min($HubH, $wa.Height - 40)
     $f = New-Object Windows.Forms.Form
     $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true
@@ -3311,8 +3317,11 @@ function Reset-Hub {
     $script:Hub.Form.Show()
 }
 
-function New-HubFooter($p, [string]$status, [scriptblock]$OnRefresh, [int]$y, [int]$StatusW = 0) {
-    $W = $p.Width
+# function New-HubFooter($p, [string]$status, [scriptblock]$OnRefresh, [int]$y, [int]$StatusW = 0) {   # before 2026-12-23
+#     $W = $p.Width
+# 2026-12-23: -Width, for a tab that leaves room for its up-down scrollbar
+function New-HubFooter($p, [string]$status, [scriptblock]$OnRefresh, [int]$y, [int]$StatusW = 0, [int]$Width = 0) {
+    $W = if ($Width) { $Width } else { $p.Width }
     $line = New-Object Windows.Forms.Label; $line.BackColor = $script:P.Sep; $line.SetBounds(0, $y, $W, 1)
     if (-not $StatusW) { $StatusW = $W - 160 }
     $st = New-CardLabel $status (Get-UiFont Text 8.5) ($script:P.Muted); $st.SetBounds(20, $y + 10, $StatusW, 32)
@@ -3373,8 +3382,14 @@ function Write-BriefTab($p) {
 }
 
 # ---- My weekly / monthly progress tab
-function Write-ProgressTab($p, [string]$Kind) {
+# function Write-ProgressTab($p, [string]$Kind) {   # before 2026-12-23
+#     $W = $p.Width; $hub = $script:Hub
+# 2026-12-23: on a screen under about 710 px high the tab is taller than the window, so it scrolls up and down. That
+# scrollbar takes 17 px of the width; drawn to the full width, the tab then needed a sideways scrollbar too. It is
+# now drawn again, narrower by the scrollbar (-Narrow), when it turns out not to fit.
+function Write-ProgressTab($p, [string]$Kind, [switch]$Narrow) {
     $W = $p.Width; $hub = $script:Hub
+    if ($Narrow) { $W -= [Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
     $r = Get-PeriodRange $Kind $hub.Offset[$Kind]; $key = Get-PeriodKey $r
     $d = if ($script:PeriodCache) { $script:PeriodCache[$key] } else { $null }
     $busy = Test-BackgroundBusy 'period' $key
@@ -3504,8 +3519,15 @@ function Write-ProgressTab($p, [string]$Kind) {
         "Updated $whenText$kept $Dot click a number to see those tickets in Jira"
     }
     else { '' }
+    # 2026-12-23: the footer ends 42 px under $y; when that is past the bottom of the tab, an up-down scrollbar is coming
+    if (-not $Narrow -and ($y + 42) -gt $p.Height) {
+        foreach ($c in @($p.Controls)) { $p.Controls.Remove($c); $c.Dispose() }
+        Write-ProgressTab $p $Kind -Narrow
+        return
+    }
     $p.AutoScroll = $true
-    New-HubFooter $p $status { $id = $script:Hub.Tab; Update-HubTab $id -Force } ([Math]::Max($y, $p.Height - 52))
+    # New-HubFooter $p $status { $id = $script:Hub.Tab; Update-HubTab $id -Force } ([Math]::Max($y, $p.Height - 52))   # before 2026-12-23
+    New-HubFooter $p $status { $id = $script:Hub.Tab; Update-HubTab $id -Force } ([Math]::Max($y, $p.Height - 52)) -Width $W
 }
 
 
@@ -3715,6 +3737,7 @@ function Add-SettingsRow($f, [string]$Label, $Ctl, [int]$y, [string]$Hint) {
     $next
 }
 
+<# before 2026-12-23: Settings as one tall page. It needed 1,194 px, so on a laptop it scrolled, both ways (see the note under this comment).
 function Show-SettingsWindow {
     # if (Test-SettingsOpen) { $script:SettingsForm.Activate(); return }   # before 2026-12-22
     if (Test-SettingsOpen) { [void](Show-OpenWindow $script:SettingsForm); return }
@@ -3838,7 +3861,8 @@ function Show-SettingsWindow {
     $f.Controls.AddRange(@($ui.Error, $raw, $cancel, $save))
     $f.Height = $y + 30 + 22
     # 2026-12-17: on a short screen (a laptop with scaling), the window fits the screen and scrolls
-    $maxH = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea.Height - 40
+    # $maxH = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea.Height - 40   # before 2026-12-23
+    $maxH = (Get-CursorWorkArea).Height - 40
     if ($f.Height -gt $maxH) { $f.AutoScroll = $true; $f.Height = $maxH }
 
     # Esc closes without saving; Enter saves (except while a list is open)
@@ -3846,6 +3870,224 @@ function Show-SettingsWindow {
             if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
             elseif ($evt.KeyCode -eq 'Enter' -and -not ($sender.ActiveControl -is [Windows.Forms.ComboBox] -and $sender.ActiveControl.DroppedDown)) { $evt.SuppressKeyPress = $true; Save-SettingsWindow $sender } })
     $f.Tag = $ui
+    $f.add_Shown({ $this.ActiveControl = $null })   # open with nothing selected, so no text is highlighted
+    $f.add_FormClosed({ Stop-CardOpacityPreview })    # saved or not: the cards go back to the saved solidity
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $script:SettingsForm = $f
+    $f.Show(); $f.Activate()
+}
+#>
+
+# ---- Settings window, with tabs down the left (2026-12-23, Earl's idea)
+# Before, every section sat in one tall window (1,194 px). On a laptop that did not fit, so the window scrolled up
+# and down, and because that scrollbar took 17 px of the width, the x at the top right no longer fitted and a sideways
+# scrollbar came up as well. Now each section is a tab, the window is as tall as its tallest section (about 440 px),
+# and Cancel and Save are always in view. The old one-page function is kept in the comment above.
+$SettingsTabs = @(
+    @{ Id = 'jira'; Text = 'Jira' }
+    @{ Id = 'cards'; Text = 'Notifications' }
+    @{ Id = 'brief'; Text = 'Morning briefing' }
+    @{ Id = 'om'; Text = 'Output Messenger' }
+    @{ Id = 'look'; Text = 'Appearance' }
+    @{ Id = 'windows'; Text = 'Windows' }
+    @{ Id = 'updates'; Text = 'Updates' }
+)
+
+# one tab's page: a panel to the right of the tab names; only the page of the tab in view is shown
+function New-SettingsPage($f, [string]$Id, [int]$x, [int]$y, [int]$w) {
+    $pg = New-Object Windows.Forms.Panel
+    $pg.BackColor = $script:P.Back; $pg.SetBounds($x, $y, $w, 10); $pg.Visible = $false
+    $f.Tag.Pages[$Id] = $pg; $f.Controls.Add($pg)
+    $pg
+}
+
+function Select-SettingsTab($f, [string]$Id) {
+    $ui = $f.Tag
+    if (-not $ui -or -not $ui.Pages -or -not $ui.Pages.Contains($Id)) { return }
+    $ui.Tab = $Id
+    foreach ($k in @($ui.Pages.Keys)) {
+        $on = $k -eq $Id; $tl = $ui.TabLabels[$k]
+        $tl.BackColor = $(if ($on) { $script:P.Pill } else { $script:P.Back })
+        $tl.ForeColor = $(if ($on) { $script:P.ButtonText } else { $script:P.Text })
+        $tl.Font = $(if ($on) { Get-UiFont Semibold 9.5 } else { Get-UiFont Text 9.5 })
+        $ui.Pages[$k].Visible = $on
+    }
+}
+
+function Show-SettingsWindow {
+    if (Test-SettingsOpen) { [void](Show-OpenWindow $script:SettingsForm); return }
+    $script:S = Get-Settings
+    $S0 = $script:S
+    # $W is the width of a page (as the whole window was before); the tab names take $navW to its left
+    $navW = 170; $px = $navW + 1; $W = 560; $cw = $W - 224 - 24; $top = 76
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon
+    $f.Text = "$AppName - settings"; $f.BackColor = $script:P.Back; $f.Width = $px + $W; $f.KeyPreview = $true; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $ui = @{ Pages = [ordered]@{}; TabLabels = @{}; Tab = '' }
+    $f.Tag = $ui
+
+    # title bar: drag anywhere on it to move the window; the round x closes without saving
+    $title = New-CardLabel 'Settings' (Get-UiFont Semibold 13) ($script:P.Title); $title.SetBounds(24, 16, 300, 30)
+    $sub = New-CardLabel $AppName (Get-UiFont Text 9) ($script:P.Muted); $sub.SetBounds(25, 44, 300, 18)
+    $close = New-CloseCircle { $this.FindForm().Close() }
+    $close.Visible = $true   # placed below, once the window's width is known
+    $startDrag = { param($sender, $evt) if ($evt.Button -eq 'Left') { $script:SettingsDrag = @{ Mouse = [Windows.Forms.Cursor]::Position; Form = $sender.FindForm().Location } } }
+    $doDrag = { param($sender, $evt)
+        if ($evt.Button -eq 'Left' -and $script:SettingsDrag) {
+            $p = [Windows.Forms.Cursor]::Position; $d = $script:SettingsDrag
+            $sender.FindForm().Location = New-Object Drawing.Point ($d.Form.X + $p.X - $d.Mouse.X), ($d.Form.Y + $p.Y - $d.Mouse.Y)
+        } }
+    foreach ($c in @($f, $title, $sub)) { $c.add_MouseDown($startDrag); $c.add_MouseMove($doDrag) }
+    $f.Controls.AddRange(@($close, $title, $sub))
+
+    # the tab names, down the left
+    $ny = $top
+    foreach ($t in $SettingsTabs) {
+        $tl = New-CardLabel $t.Text (Get-UiFont Text 9.5) ($script:P.Text)
+        $tl.SetBounds(12, $ny, $navW - 24, 30); $tl.TextAlign = 'MiddleLeft'; $tl.Padding = New-Object Windows.Forms.Padding 10, 0, 0, 0
+        $tl.Cursor = 'Hand'; $tl.Tag = $t.Id
+        $tl.Region = New-Object Drawing.Region (Get-RoundPath $tl.Width $tl.Height $CardRadius)
+        $tl.add_Click({ Select-SettingsTab $this.FindForm() $this.Tag })
+        $tl.add_MouseEnter({ if ($this.FindForm().Tag.Tab -ne $this.Tag) { $this.BackColor = $script:P.Hover } })
+        $tl.add_MouseLeave({ if ($this.FindForm().Tag.Tab -ne $this.Tag) { $this.BackColor = $script:P.Back } })
+        $ui.TabLabels[$t.Id] = $tl; $f.Controls.Add($tl); $ny += 34
+    }
+    $navH = $ny - $top
+
+    # Jira
+    $pn = New-SettingsPage $f 'jira' $px $top $W
+    $y = Add-SettingsHeading $pn 'Jira' 0
+    $who = if (Test-JiraToken) { $n = if ($S0.MyName) { $S0.MyName } else { $S0.JiraEmail }; "$n ($($S0.JiraEmail))`non $($S0.JiraSite)" } else { 'Not set up yet: the app needs your Jira site, email and an API token.' }
+    $signed = New-CardLabel $who (Get-UiFont Text 9.5) ($script:P.Text); $signed.Size = New-Object Drawing.Size $cw, 40
+    $y = Add-SettingsRow $pn 'Signed in as' $signed $y ''
+    $signin = New-PillButton $(if (Test-JiraToken) { 'Change sign-in...' } else { 'Set up sign-in...' }) $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 140 28
+    $signin.add_Click({ $this.FindForm().Close(); Show-SignInWindow })
+    $y = Add-SettingsRow $pn '' $signin $y 'Checks your Jira site, email and API token with Jira'
+    $ui.Projects = Set-InputStyle (New-Object Windows.Forms.TextBox); $ui.Projects.BorderStyle = 'FixedSingle'; $ui.Projects.Width = $cw
+    $ui.Projects.Text = (@($S0.AlwaysIncludeProjects) -join ', ')
+    $y = Add-SettingsRow $pn 'Always include projects' $ui.Projects $y 'Project keys, comma-separated, for example HELPDESK'
+    $ui.Ignore = Set-InputStyle (New-Object Windows.Forms.TextBox); $ui.Ignore.BorderStyle = 'FixedSingle'; $ui.Ignore.Width = $cw
+    $ui.Ignore.Text = (@($S0.IgnoreActors) -join ', ')
+    $y = Add-SettingsRow $pn 'Ignore updates from' $ui.Ignore $y 'Names, comma-separated, for example Automation for Jira'
+    $ui.Mentions = New-SettingsCheck 'Alert when someone @mentions me' ([bool]$S0.IncludeMentionsOnOtherTickets) $cw
+    $y = Add-SettingsRow $pn '' $ui.Mentions $y 'On tickets you watch, as well as your own'
+    $pn.Tag = $y
+
+    # Notifications
+    $pn = New-SettingsPage $f 'cards' $px $top $W
+    $y = Add-SettingsHeading $pn 'Notifications' 0
+    $ui.Every = New-SettingsNumber 15 600 $S0.CheckEverySeconds 70
+    $sec = New-CardLabel 'seconds' (Get-UiFont Text 9.5) ($script:P.Muted); $sec.SetBounds(224 + 78, $y + 3, 100, 22); $pn.Controls.Add($sec)
+    $y = Add-SettingsRow $pn 'Check Jira every' $ui.Every $y ''
+    $ui.MaxCards = New-SettingsNumber 1 10 $S0.MaxVisibleCards 70
+    $y = Add-SettingsRow $pn 'Cards shown at once' $ui.MaxCards $y 'More than this collapse into "+N more"'
+    $ui.Opacity = New-Object Windows.Forms.TrackBar
+    $ui.Opacity.Minimum = 50; $ui.Opacity.Maximum = 100; $ui.Opacity.TickStyle = 'None'; $ui.Opacity.AutoSize = $false
+    $ui.Opacity.Size = New-Object Drawing.Size ($cw - 60), 28; $ui.Opacity.BackColor = $script:P.Back; $ui.Opacity.SmallChange = 5; $ui.Opacity.LargeChange = 5
+    $op = 85; try { $op = [int]([double]$S0.CardOpacity * 100) } catch { }
+    $ui.Opacity.Value = [Math]::Min(100, [Math]::Max(50, $op))
+    $ui.OpacityText = New-CardLabel "$($ui.Opacity.Value)%" (Get-UiFont Text 9.5) ($script:P.Text)
+    $ui.OpacityText.TextAlign = 'MiddleRight'; $ui.OpacityText.SetBounds(224 + $cw - 52, $y + 2, 52, 22); $pn.Controls.Add($ui.OpacityText)
+    # the cards change as you drag (a sample card shows if none are open); Cancel puts them back
+    $ui.Opacity.add_ValueChanged({ $this.FindForm().Tag.OpacityText.Text = "$($this.Value)%"; Set-CardOpacityPreview $this.Value })
+    $y = Add-SettingsRow $pn 'Card solidity' $ui.Opacity $y 'Drag to see it on the cards; 100% is solid'
+    $ui.Sound = New-SettingsCheck 'Play a sound when a card appears' ([bool]$S0.CardSound) $cw
+    $y = Add-SettingsRow $pn '' $ui.Sound $y ''
+    $pn.Tag = $y
+
+    # Morning briefing
+    $pn = New-SettingsPage $f 'brief' $px $top $W
+    $y = Add-SettingsHeading $pn 'Morning briefing' 0
+    $ui.Briefing = New-SettingsCheck 'Show a briefing of my open tickets' ([bool]$S0.Briefing) $cw
+    $y = Add-SettingsRow $pn '' $ui.Briefing $y ''
+    $times = New-Object Collections.ArrayList
+    for ($m = 0; $m -lt 1440; $m += 30) { [void]$times.Add(('{0:00}:{1:00}' -f [Math]::Floor($m / 60), ($m % 60))) }
+    $cur = [string]$S0.BriefingTime
+    if ($cur -match '^\d:\d\d$') { $cur = "0$cur" }
+    if ($cur -match '^\d\d:\d\d$' -and -not $times.Contains($cur)) { [void]$times.Add($cur); $times.Sort() }
+    $ui.Times = @($times)
+    $ti = $times.IndexOf($cur); if ($ti -lt 0) { $ti = $times.IndexOf('08:00') }
+    $ui.Time = New-SettingsCombo @($ui.Times | ForEach-Object { Format-TimeChoice $_ }) $ti 120
+    $y = Add-SettingsRow $pn 'Time' $ui.Time $y 'If your PC is off then, it shows the next time the app runs'
+    $ui.Weekdays = New-SettingsCheck 'Weekdays only (Monday to Friday)' ([bool]$S0.BriefingWeekdaysOnly) $cw
+    $y = Add-SettingsRow $pn '' $ui.Weekdays $y ''
+    $pn.Tag = $y
+
+    # Output Messenger (1.5.0, 2026-12-23): off until you tick it
+    $pn = New-SettingsPage $f 'om' $px $top $W
+    $y = Add-SettingsHeading $pn 'Output Messenger' 0
+    $ui.Om = New-SettingsCheck 'Show my unread Output Messenger messages' ([bool]$S0.OutputMessenger) $cw
+    $omHint = if ($script:OmLoaded -and (Get-OmProgramDir)) { 'Shown only while you are signed in to Output Messenger.' } else { 'Output Messenger was not found on this PC.' }
+    $y = Add-SettingsRow $pn '' $ui.Om $y $omHint
+    $pn.Tag = $y
+
+    # Appearance
+    $pn = New-SettingsPage $f 'look' $px $top $W
+    $y = Add-SettingsHeading $pn 'Appearance' 0
+    $themeIndex = switch (([string]$S0.Theme).ToLower()) { 'light' { 0 } 'dark' { 1 } default { 2 } }
+    $ui.Theme = New-SettingsCombo @('Light', 'Dark', 'Match Windows') $themeIndex 160
+    $y = Add-SettingsRow $pn 'Theme' $ui.Theme $y ''
+    $pn.Tag = $y
+
+    # Start at sign-in (2026-12-21): the Startup-folder shortcut and the Task Scheduler task, on or off together
+    $pn = New-SettingsPage $f 'windows' $px $top $W
+    $y = Add-SettingsHeading $pn 'Windows' 0
+    $ui.AutostartWas = Test-AutostartOn
+    $ui.Autostart = New-SettingsCheck 'Start when I sign in to Windows' $ui.AutostartWas $cw
+    $y = Add-SettingsRow $pn '' $ui.Autostart $y 'After about 1 minute. Also restarts it if it stops.'
+    $pn.Tag = $y
+
+    # Updates (2026-12-17)
+    $pn = New-SettingsPage $f 'updates' $px $top $W
+    $y = Add-SettingsHeading $pn 'Updates' 0
+    $ui.AutoUpdate = New-SettingsCheck 'Install updates automatically' ([bool]$S0.AutoUpdate) $cw
+    $y = Add-SettingsRow $pn '' $ui.AutoUpdate $y 'The app restarts by itself to finish; open cards come back'
+    $check = New-PillButton 'Check for updates now' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 170 28
+    $check.add_Click({ $this.FindForm().Close(); Invoke-UpdateCheck -Manual })
+    $verHint = if (Test-DevCopy) { "Version $AppVersion (development copy, not updated)" } else { "You have version $AppVersion" }
+    $y = Add-SettingsRow $pn 'Version' $check $y $verHint
+    $pn.Tag = $y
+
+    # every page is as tall as the tallest one (or the tab names), so the window keeps its size from tab to tab
+    $foot = 32 + 30 + 20
+    $pageH = [Math]::Max($navH, [int](($ui.Pages.Values | ForEach-Object { [int]$_.Tag } | Measure-Object -Maximum).Maximum)) + 8
+    # a screen too short even for that: the pages scroll up and down, and the window is wider by the scrollbar, so the
+    # scrollbar never covers anything and no sideways scrollbar comes up
+    $maxH = (Get-CursorWorkArea).Height - 40
+    $sb = 0
+    if ($top + $pageH + $foot -gt $maxH) {
+        $pageH = [Math]::Max(120, $maxH - $top - $foot)
+        $sb = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    }
+    foreach ($pg in $ui.Pages.Values) { $pg.Size = New-Object Drawing.Size ($W + $sb), $pageH; if ($sb) { $pg.AutoScroll = $true } }
+    $f.Width = $px + $W + $sb
+    $close.SetBounds($f.Width - 34, 12, 20, 20)
+    $navLine = New-Object Windows.Forms.Label; $navLine.BackColor = $script:P.Sep; $navLine.SetBounds($navW, $top, 1, $pageH)
+    $y = $top + $pageH
+    $footLine = New-Object Windows.Forms.Label; $footLine.BackColor = $script:P.Sep; $footLine.SetBounds(1, $y, $f.Width - 2, 1)
+
+    # footer, always in view: a line for problems, the raw file for everything else, Cancel and Save
+    $ui.Error = New-CardLabel '' (Get-UiFont Text 9) ([Drawing.Color]::FromArgb(255, 69, 58)); $ui.Error.SetBounds($px + 24, $y + 7, $W - 48, 20)
+    $y += 32
+    $raw = New-CardLabel 'Edit the settings file...' (Get-UiFont Text 9) ($script:P.Link); $raw.Cursor = 'Hand'; $raw.SetBounds(24, $y + 5, 150, 20)
+    $raw.add_Click({ Start-Process notepad.exe -ArgumentList "`"$SettingsPath`""; $this.FindForm().Close() })
+    $cancel = New-PillButton 'Cancel' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($f.Width - 24 - 96 - 8 - 96) $y 96 30
+    $cancel.add_Click({ $this.FindForm().Close() })
+    $save = New-PillButton 'Save' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($f.Width - 24 - 96) $y 96 30
+    $save.add_Click({ Save-SettingsWindow $this.FindForm() })
+    $f.Controls.AddRange(@($navLine, $footLine, $ui.Error, $raw, $cancel, $save))
+    $f.Height = $y + 30 + 20
+    Select-SettingsTab $f $SettingsTabs[0].Id
+
+    # Esc closes without saving; Enter saves (except while a list is open); Ctrl+Tab goes to the next tab
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.Control -and $evt.KeyCode -eq 'Tab') {
+                $ids = @($sender.Tag.Pages.Keys); $i = [array]::IndexOf($ids, [string]$sender.Tag.Tab)
+                Select-SettingsTab $sender $ids[($i + $(if ($evt.Shift) { $ids.Count - 1 } else { 1 })) % $ids.Count]; $evt.SuppressKeyPress = $true
+            }
+            elseif ($evt.KeyCode -eq 'Enter' -and -not ($sender.ActiveControl -is [Windows.Forms.ComboBox] -and $sender.ActiveControl.DroppedDown)) { $evt.SuppressKeyPress = $true; Save-SettingsWindow $sender } })
     $f.add_Shown({ $this.ActiveControl = $null })   # open with nothing selected, so no text is highlighted
     $f.add_FormClosed({ Stop-CardOpacityPreview })    # saved or not: the cards go back to the saved solidity
     $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
@@ -3904,7 +4146,9 @@ function Save-SettingsWindow($f) {
     $ui = $f.Tag
     $projects = @(($ui.Projects.Text -split '[,;\s]+') | ForEach-Object { $_.Trim().ToUpper() } | Where-Object { $_ })
     $bad = @($projects | Where-Object { $_ -notmatch '^[A-Z][A-Z0-9_]+$' })
-    if ($bad.Count) { $ui.Error.Text = "'$($bad[0])' doesn't look like a project key (letters and numbers, like HELPDESK)."; [void]$ui.Projects.Focus(); return }
+    # if ($bad.Count) { $ui.Error.Text = "'$($bad[0])' doesn't look like a project key (letters and numbers, like HELPDESK)."; [void]$ui.Projects.Focus(); return }   # before 2026-12-23
+    # 2026-12-23: the project box is on the Jira tab, so that tab is shown before the box is pointed at
+    if ($bad.Count) { $ui.Error.Text = "'$($bad[0])' doesn't look like a project key (letters and numbers, like HELPDESK)."; Select-SettingsTab $f 'jira'; [void]$ui.Projects.Focus(); return }
     $ignore = @(($ui.Ignore.Text -split '[,;]') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $values = [ordered]@{
         AlwaysIncludeProjects         = $projects
