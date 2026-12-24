@@ -70,7 +70,7 @@ Tray icon > **My progress…** opens the **My weekly progress** tab; **My monthl
 Use **‹** and **›** to look at past weeks and months. Past ones are remembered, so they show right away; **Refresh** asks Jira again. Click a number to see those tickets in Jira. "Documentation" means tickets with "documentation" in the title; to change that, edit `DocumentationJql` with **Edit the settings file…** in Settings.
 
 ## Tray icon menu
-**Click** the envelope icon to check for updates right away. A small note in the bottom-right corner says what it found, for example "No new updates", and goes away by itself after 5 seconds.
+**Click** the envelope icon to check for updates right away. A small note in the bottom-right corner says what it found, for example "No new updates", and goes away by itself after 5 seconds. To change how long it stays: **Settings** > **Notifications** > **Check note stays for**.
 
 **Right-click** it for the menu:
 - **Check now:** the same as a click on the icon.

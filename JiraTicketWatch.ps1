@@ -140,7 +140,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.5.1'   # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
 # $AppVersion = '1.5.2'   # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
 # $AppVersion = '1.5.3'   # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
-$AppVersion = '1.5.4'     # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
+# $AppVersion = '1.5.4'   # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
+$AppVersion = '1.5.5'     # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -213,6 +214,8 @@ $Defaults = [ordered]@{
     # 2026-12-23 (after 1.5.1): true = a chat leaves Recent updates by itself once you have viewed it in Output Messenger.
     # false = every message you receive stays listed until you press Clear viewed chats in Recent updates.
     OutputMessengerClearViewed    = $false
+    # 2026-12-24 (after 1.5.4): seconds the note stays that a click on the tray icon shows ("No new updates"); 2 to 60
+    CheckNoteSeconds              = 5
 }
 
 # Break tests, 2026-12-23: a value of the wrong kind in settings.json was taken as it came. "false" in quotes counted
@@ -226,7 +229,7 @@ $script:SettingsProblem = ''
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows); also in the tray menu under Theme. Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
     # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
     # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
@@ -4160,6 +4163,10 @@ function Show-SettingsWindow {
     $y = Add-SettingsRow $pn 'Card solidity' $ui.Opacity $y 'Drag to see it on the cards; 100% is solid'
     $ui.Sound = New-SettingsCheck 'Play a sound when a card appears' ([bool]$S0.CardSound) $cw
     $y = Add-SettingsRow $pn '' $ui.Sound $y ''
+    # 2026-12-24 (after 1.5.4): how long the note stays that a click on the tray icon shows
+    $ui.NoteSecs = New-SettingsNumber 2 60 (Get-CheckNoteSeconds) 70
+    $sec2 = New-CardLabel 'seconds' (Get-UiFont Text 9.5) ($script:P.Muted); $sec2.SetBounds(224 + 78, $y + 3, 100, 22); $pn.Controls.Add($sec2)
+    $y = Add-SettingsRow $pn 'Check note stays for' $ui.NoteSecs $y 'The note shown when you click the tray icon'
     $pn.Tag = $y
 
     # Morning briefing
@@ -4351,6 +4358,7 @@ function Save-SettingsWindow($f) {
         AutoUpdate                    = [bool]$ui.AutoUpdate.Checked
         OutputMessenger               = [bool]$ui.Om.Checked   # 1.5.0
         OutputMessengerClearViewed    = [bool]$ui.OmClear.Checked   # 2026-12-23 (after 1.5.1)
+        CheckNoteSeconds              = [int]$ui.NoteSecs.Value     # 2026-12-24 (after 1.5.4)
     }
     # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
     if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {
@@ -4766,7 +4774,9 @@ function Exit-App {
 # memory (Maintenance). Reminders and Dismiss all notifications show only while there is something for them to do.
 # A click on the icon checks now, and a small note in the corner says what was found; it goes away by itself after
 # 5 seconds (or at a click). Check now in the menu does the same. Before, a double-click opened Recent updates.
-$CheckNoteSeconds = 5
+# $CheckNoteSeconds = 5   # before 2026-12-24 (after 1.5.4): fixed at 5 seconds
+# 2026-12-24 (after 1.5.4), Earl: the time is a setting now (CheckNoteSeconds; Settings > Notifications), 2 to 60 seconds
+function Get-CheckNoteSeconds { [int][Math]::Min(60, [Math]::Max(2, [Math]::Round([double](ConvertTo-SettingNumber $script:S.CheckNoteSeconds 5)))) }
 $script:CheckNew = 0                            # new updates found by the check that just ran (Jira and unread chats)
 $script:CheckNote = $null                       # the note: its form, labels and timer
 $script:ManualCheckBusy = $false
@@ -4855,10 +4865,11 @@ function Show-CheckNote([string]$Title, [string]$Text = '', [string]$Kind = 'ok'
     if (-not $n.Form.Visible) { $n.Form.Show() }
     $n.Form.TopMost = $true
     $n.Form.Invalidate(); $n.Form.Refresh()   # drawn now: the check that follows keeps the app busy for a moment
-    if (-not $Stay) { $n.Timer.Interval = [Math]::Max(1, $CheckNoteSeconds) * 1000; $n.Timer.Start() }
+    # if (-not $Stay) { $n.Timer.Interval = [Math]::Max(1, $CheckNoteSeconds) * 1000; $n.Timer.Start() }   # before 2026-12-24 (after 1.5.4)
+    if (-not $Stay) { $n.Timer.Interval = (Get-CheckNoteSeconds) * 1000; $n.Timer.Start() }
 }
 
-# the first tick comes when the 5 seconds are over; from then on it fades out, quickly, and closes
+# the first tick comes when the seconds set in Settings are over; from then on it fades out, quickly, and closes
 function Invoke-CheckNoteTick {
     $n = $script:CheckNote
     if (-not $n -or -not (Test-CheckNoteOpen)) { Close-CheckNote; return }
