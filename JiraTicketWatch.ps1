@@ -127,6 +127,8 @@ $FocusLogPath = Join-Path $StateDir 'focus-log.csv'    # 1.3.0: each finished fo
 # 2026-12-22 (1.4.1), auto-restart; both hold the id of the Windows sign-in
 $RunningPath  = Join-Path $StateDir 'running.txt'      # there while the app runs; still there at the next start = it stopped unexpectedly
 $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't start it again until your next sign-in
+# 2026-12-24 (after 1.5.6), first-time setup
+$SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment the first-time setup opens until it is finished
 
 # 2026-12-17: the version, for updates. Raise it for each release, and tag the commit to match (v1.1.0 for '1.1.0');
 # installed copies pick up the highest vX.Y.Z tag on GitHub (see "updates" below).
@@ -142,7 +144,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.5.3'   # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
 # $AppVersion = '1.5.4'   # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
 # $AppVersion = '1.5.5'   # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
-$AppVersion = '1.5.6'     # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
+# $AppVersion = '1.5.6'   # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
+$AppVersion = '1.5.7'     # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -220,6 +223,9 @@ $Defaults = [ordered]@{
     # 2026-12-24 (after 1.5.5): true = a purple card for every message you receive, also one you have read by the time
     # the app checks (the chat was open). Such a card stays until you close it. false = a card only for unread messages.
     OutputMessengerCardAll        = $false
+    # 2026-12-24 (after 1.5.6): true once the first-time setup is finished (or you were signed in before it existed).
+    # Until then a new install shows the setup and checks nothing. Settings > Maintenance > Run setup again shows it again.
+    SetupDone                     = $false
 }
 
 # Break tests, 2026-12-23: a value of the wrong kind in settings.json was taken as it came. "false" in quotes counted
@@ -233,7 +239,7 @@ $script:SettingsProblem = ''
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there); OutputMessengerCardAll: true/false, true shows a card for every message you receive, also one you have already read in an open chat (that card stays until you close it; false: a card only for unread messages). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there); OutputMessengerCardAll: true/false, true shows a card for every message you receive, also one you have already read in an open chat (that card stays until you close it; false: a card only for unread messages). SetupDone: true once the first-time setup is finished; the app sets it (to see the setup again use Settings > Maintenance > Run setup again). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
     # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
     # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
@@ -1629,7 +1635,8 @@ function Invoke-CardTick {
             }
             # -ShowSettings from another window asks this app to open its settings window (2026-12-17)
             $sr = Join-Path $InboxDir 'settings.request'
-            if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; Show-SettingsWindow }
+            # if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; Show-SettingsWindow }   # before 2026-12-24 (after 1.5.6)
+            if (Test-Path $sr) { Remove-Item $sr -ErrorAction SilentlyContinue; if ($script:SetupPending) { Show-SetupWindow } else { Show-SettingsWindow } }   # the first-time setup comes first
             # -ClearCache / -ClearMemory from another window (2026-12-23)
             $cr = Join-Path $InboxDir 'clearcache.request'
             if (Test-Path $cr) { Remove-Item $cr -ErrorAction SilentlyContinue; Clear-AppCache }
@@ -2676,6 +2683,7 @@ function Test-BriefingDue {
 }
 
 function Invoke-BriefingTick {
+    if ($script:SetupPending) { return }   # 2026-12-24 (after 1.5.6): no briefing until the first-time setup is finished
     $req = Join-Path $InboxDir 'briefing.request'
     # if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Show-Briefing -Manual) }   # before 2026-12-21
     if (Test-Path $req) { Remove-Item $req -ErrorAction SilentlyContinue; [void](Start-BriefingFetch 'manual') }
@@ -4262,6 +4270,11 @@ function Show-SettingsWindow {
     $keep = New-CardLabel 'Your settings, sign-in, cards, reminders and Recent updates stay as they are.' (Get-UiFont Text 8.5) ($script:P.Muted)
     $keep.SetBounds(24, $y + 8, $W - 48, 18); $pn.Controls.Add($keep)
     $y += 30
+    # 2026-12-24 (after 1.5.6): the first-time setup, again
+    $y += 6
+    $rs = New-PillButton 'Run setup again' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 140 28
+    $rs.add_Click({ $this.FindForm().Close(); Show-SetupWindow -Again })
+    $y = Add-SettingsRow $pn 'Setup' $rs $y 'The first-time questions, step by step'
     $pn.Tag = $y
 
     # every page is as tall as the tallest one (or the tab names), so the window keeps its size from tab to tab
@@ -4552,12 +4565,292 @@ function Connect-JiraFromWindow($f) {
     Write-Log "Signed in to Jira as $($me.displayName) on $site"
     $script:S = Get-Settings
     $script:SignInPrompted = $false
+    # 2026-12-24 (after 1.5.6): in the first-time setup the window goes on to its next step instead of closing, and
+    # nothing is checked yet
+    if ($ui.Setup) { Set-SetupStep $f 'choices'; return }
     $f.Close()
     if ($script:IsMainApp) {
         $script:LastRefresh = [datetime]::MinValue   # sync your ticket list now
         Invoke-Check
         if ($script:Tray) { $script:Tray.ShowBalloonTip(5000, "Signed in to Jira as $($me.displayName)", "Your tickets are syncing from $site.", 'Info') }
     }
+}
+
+# ---------------------------------------------------------------- first-time setup (added 2026-12-24, after 1.5.6)
+# Earl: "when installed the first time, can you have a first time setup before starting to use the app".
+# On the first start of a new install the app opens this window, and checks nothing (no Jira, no cards, no briefing)
+# until it is finished:  1. sign in to Jira   2. a few choices (briefing, sound, mentions, Output Messenger, start at
+# sign-in)   3. where to find the app. Closing it early leaves the tray icon, which opens it again at a click.
+# Finished = the SetupDone setting. Someone who was signed in before this version is set up already and is not asked.
+# setup.started (in the data folder) marks a setup that was begun, so signing in at step 1 and then closing the
+# window does not count as finished.
+# Settings > Maintenance > Run setup again opens it at any time (-Again); the app keeps watching meanwhile.
+$script:SetupPending = $false
+
+function Test-SetupOpen { [bool]($script:SetupForm -and -not $script:SetupForm.IsDisposed) }
+
+# at start: 'done' (nothing to do), 'mark' (signed in before the setup existed: note that they are set up), 'ask'
+function Get-SetupState([bool]$Done, [bool]$SignedIn, [bool]$Started) {
+    if ($Done) { return 'done' }
+    if ($SignedIn -and -not $Started) { return 'mark' }
+    'ask'
+}
+
+# writes these settings into settings.json and leaves the rest of the file as it is; returns what went wrong, or ''
+function Save-SettingValues([hashtable]$Values) {
+    try {
+        $o = if (Test-Path $SettingsPath) { Get-Content -Raw -Encoding UTF8 $SettingsPath | ConvertFrom-Json } else { New-Object psobject }
+        foreach ($k in $Values.Keys) { if ($o.PSObject.Properties[$k]) { $o.$k = $Values[$k] } else { $o | Add-Member NoteProperty $k $Values[$k] } }
+        ConvertTo-Json -InputObject $o -Depth 4 | Set-Content -Encoding UTF8 $SettingsPath
+        ''
+    }
+    catch { "Could not save the settings: $($_.Exception.Message)" }
+}
+
+# the times the briefing can be set to (every half hour, and the time set now if it is another one)
+function Get-BriefingTimeChoices([string]$Current) {
+    $times = New-Object Collections.ArrayList
+    for ($m = 0; $m -lt 1440; $m += 30) { [void]$times.Add(('{0:00}:{1:00}' -f [Math]::Floor($m / 60), ($m % 60))) }
+    if ($Current -match '^\d:\d\d$') { $Current = "0$Current" }
+    if ($Current -match '^\d\d:\d\d$' -and -not $times.Contains($Current)) { [void]$times.Add($Current); $times.Sort() }
+    $i = $times.IndexOf($Current); if ($i -lt 0) { $i = $times.IndexOf('08:00') }
+    @{ Times = @($times); Index = $i }
+}
+
+# step 1 shows either who you are signed in as ('summary') or the boxes to sign in with ('fields')
+function Set-SetupSignMode($f, [string]$Mode) {
+    $ui = $f.Tag; $ui.SignMode = $Mode
+    $ui.SignedPanel.Visible = ($Mode -eq 'summary'); $ui.FieldsPanel.Visible = ($Mode -ne 'summary')
+    $ui.Message.Text = ''; $ui.Message.ForeColor = [Drawing.Color]::FromArgb(255, 69, 58)
+    if ($Mode -eq 'summary') {
+        $n = if ($script:S.MyName) { $script:S.MyName } else { $script:S.JiraEmail }
+        $ui.SignedText.Text = "$n ($($script:S.JiraEmail))`non $($script:S.JiraSite)"
+        $ui.Next.Text = 'Next'; $ui.Note.Text = ''
+    }
+    else {
+        $ui.Keep.Visible = [bool](Test-JiraToken)
+        $ui.Next.Text = 'Connect'; $ui.Note.Text = 'Your token is saved encrypted, for your Windows login on this PC only.'
+        foreach ($b in @($ui.Site, $ui.Email, $ui.Token)) { if (-not $b.Text) { [void]$b.Focus(); break } }
+    }
+    $ui.Next.Invalidate()
+}
+
+function Set-SetupStep($f, [string]$Step) {
+    $ui = $f.Tag; $ui.Step = $Step
+    foreach ($k in @($ui.Pages.Keys)) { $ui.Pages[$k].Visible = ($k -eq $Step) }
+    $ui.Message.Text = ''; $ui.Problem.Text = ''
+    $f.ActiveControl = $null
+    switch ($Step) {
+        'signin'  { $ui.Sub.Text = "Step 1 of 3 $Dot Sign in to Jira"; $ui.Back.Visible = $false; Set-SetupSignMode $f $(if (Test-JiraToken) { 'summary' } else { 'fields' }) }
+        'choices' { $ui.Sub.Text = "Step 2 of 3 $Dot Choose how it works"; $ui.Back.Visible = $true; $ui.Next.Text = 'Finish'; $ui.Note.Text = 'You can change all of these later in Settings.' }
+        'done'    { $ui.Sub.Text = "Step 3 of 3 $Dot Ready"; $ui.Back.Visible = $false; $ui.Next.Text = 'Done'; $ui.Note.Text = '' }
+    }
+    $ui.Next.Invalidate()
+}
+
+# the button on the right: Connect or Next, Finish, Done
+function Invoke-SetupNext($f) {
+    $ui = $f.Tag
+    switch ($ui.Step) {
+        'signin'  { if ($ui.SignMode -eq 'summary') { Set-SetupStep $f 'choices' } else { Connect-JiraFromWindow $f } }
+        'choices' { Complete-Setup $f }
+        'done'    { $f.Close() }
+    }
+}
+
+# Finish: saves the choices, marks the setup finished and starts watching
+function Complete-Setup($f) {
+    $ui = $f.Tag
+    if (-not (Test-JiraToken)) { Set-SetupStep $f 'signin'; return }
+    $values = @{
+        Briefing                      = [bool]$ui.Briefing.Checked
+        BriefingTime                  = [string]$ui.Times[$ui.Time.SelectedIndex]
+        CardSound                     = [bool]$ui.Sound.Checked
+        IncludeMentionsOnOtherTickets = [bool]$ui.Mentions.Checked
+        SetupDone                     = $true
+    }
+    if ($ui.Om) { $values.OutputMessenger = [bool]$ui.Om.Checked }
+    $problem = Save-SettingValues $values
+    if ($problem) { $ui.Problem.Text = $problem; return }
+    # start at sign-in is the shortcut and task themselves, not a setting. If Windows refuses, the setup still
+    # finishes and the last step says so.
+    $autoNote = ''
+    $want = [bool]$ui.Autostart.Checked
+    if ($want -ne [bool](Test-AutostartOn)) {
+        $ap = [string](Set-Autostart $want)
+        if ($ap) { $autoNote = "$ap. You can try again under Settings > Windows."; Write-Log "Setup: $ap" }
+    }
+    Remove-Item $SetupMarkPath -Force -ErrorAction SilentlyContinue
+    $wasPending = [bool]$script:SetupPending
+    $script:SetupPending = $false
+    Write-Log $(if ($wasPending) { 'First-time setup finished' } else { 'Setup run again and saved' })
+    $script:S = Get-Settings
+    Set-SetupStep $f 'done'
+    $ui.DoneNote.Text = $autoNote
+    $f.Refresh()
+    if ($script:IsMainApp) {
+        if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
+        $script:OmPathsAt = [datetime]::MinValue          # Output Messenger just turned on or off counts now
+        if ($wasPending) { $script:LastRefresh = [datetime]::MinValue }   # sync your ticket list now
+        $f.Cursor = 'WaitCursor'
+        try { Invoke-Check } finally { $f.Cursor = 'Default' }
+    }
+}
+
+function Show-SetupWindow([switch]$Again) {
+    if (Test-SetupOpen) { [void](Show-OpenWindow $script:SetupForm); return }
+    if (Test-SettingsOpen) { $script:SettingsForm.Close() }
+    if (Test-SignInOpen) { $script:SignInForm.Close() }
+    $script:S = Get-Settings
+    $S0 = $script:S
+    if ($script:SetupPending) { try { Set-Content -Path $SetupMarkPath -Value (Get-Date -Format s) -Encoding ASCII } catch { } }
+    $W = 520; $cw = $W - 48; $top = 86
+    $f = New-Object Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon
+    $f.Text = "$AppName - setup"; $f.BackColor = $script:P.Back; $f.Width = $W; $f.KeyPreview = $true; $f.Font = Get-UiFont Text 9.5
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $ui = @{ Setup = $true; Again = [bool]$Again; Pages = [ordered]@{}; Step = ''; SignMode = '' }
+    $f.Tag = $ui
+
+    $title = New-CardLabel $(if ($Again) { "Set up $AppName" } else { "Welcome to $AppName" }) (Get-UiFont Semibold 13) ($script:P.Title); $title.SetBounds(24, 16, $cw - 30, 30)
+    $ui.Sub = New-CardLabel '' (Get-UiFont Text 9) ($script:P.Muted); $ui.Sub.SetBounds(25, 46, $cw, 18)
+    $close = New-CloseCircle { $this.FindForm().Close() }
+    $close.SetBounds($W - 34, 12, 20, 20); $close.Visible = $true
+    $headLine = New-Object Windows.Forms.Label; $headLine.BackColor = $script:P.Sep; $headLine.SetBounds(24, 74, $cw, 1)
+    Register-WindowDrag $f @($title, $ui.Sub)
+    $f.Controls.AddRange(@($close, $title, $ui.Sub, $headLine))
+    $red = [Drawing.Color]::FromArgb(255, 69, 58)
+
+    # ---- step 1: sign in to Jira
+    $pg = New-Object Windows.Forms.Panel; $pg.BackColor = $script:P.Back; $pg.Location = New-Object Drawing.Point 0, $top
+    $ui.Pages['signin'] = $pg; $f.Controls.Add($pg)
+    # already signed in (the setup run again, or closed after this step the last time)
+    $sp = New-Object Windows.Forms.Panel; $sp.BackColor = $script:P.Back; $sp.SetBounds(0, 0, $W, 150); $ui.SignedPanel = $sp
+    $sh = New-CardLabel "You're signed in to Jira" (Get-UiFont Semibold 10.5) ($script:P.Title); $sh.SetBounds(24, 6, $cw, 24)
+    $ui.SignedText = New-CardLabel '' (Get-UiFont Text 9.5) ($script:P.Text); $ui.SignedText.SetBounds(24, 36, $cw, 40)
+    $other = New-CardLabel 'Use a different account' (Get-UiFont Text 9) ($script:P.Link); $other.Cursor = 'Hand'; $other.SetBounds(24, 86, 200, 20)
+    $other.add_Click({ Set-SetupSignMode $this.FindForm() 'fields' })
+    $sp.Controls.AddRange(@($sh, $ui.SignedText, $other))
+    # the same three boxes as the Jira sign-in window, checked with Jira by the same code (Connect-JiraFromWindow)
+    $fp = New-Object Windows.Forms.Panel; $fp.BackColor = $script:P.Back; $ui.FieldsPanel = $fp
+    $y = 4
+    $fields = @(
+        @('Site', 'Jira site', [string]$S0.JiraSite, "As in your browser's address bar, for example yourcompany.atlassian.net"),
+        @('Email', 'Work email', [string]$S0.JiraEmail, 'The email you sign in to Jira with'),
+        @('Token', 'API token', '', 'Get a token: check the page shows your work account (top right), click Create API token (not "with scopes"), name it Jira Ticket Watch, copy it and paste it here.')
+    )
+    foreach ($fd in $fields) {
+        $l = New-CardLabel $fd[1] (Get-UiFont Semibold 9.5) ($script:P.Text); $l.SetBounds(24, $y, 200, 20)
+        $box = Set-InputStyle (New-Object Windows.Forms.TextBox); $box.BorderStyle = 'FixedSingle'; $box.Text = $fd[2]
+        $boxW = if ($fd[0] -eq 'Token') { $cw - 118 } else { $cw }
+        $box.SetBounds(24, $y + 22, $boxW, 26)
+        if ($fd[0] -eq 'Token') { $box.UseSystemPasswordChar = $true }
+        $hintH = if ($fd[0] -eq 'Token') { 34 } else { 18 }
+        $hint = New-CardLabel $fd[3] (Get-UiFont Text 8.5) ($script:P.Muted); $hint.SetBounds(25, $y + 52, $cw, $hintH)
+        $fp.Controls.AddRange(@($l, $box, $hint))
+        $ui[$fd[0]] = $box
+        if ($fd[0] -eq 'Token') {
+            $get = New-PillButton 'Get a token' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 110) ($y + 21) 110 27
+            $get.add_Click({ Start-Process 'https://id.atlassian.com/manage-profile/security/api-tokens' })
+            $fp.Controls.Add($get)
+        }
+        $y += 52 + $hintH + 12
+    }
+    # what Jira said, in red (or "Checking..." while it asks)
+    $ui.Message = New-CardLabel '' (Get-UiFont Text 9) $red; $ui.Message.SetBounds(24, $y, $cw, 96)
+    $y += 100
+    $ui.Keep = New-CardLabel 'Keep the account I am signed in with' (Get-UiFont Text 9) ($script:P.Link); $ui.Keep.Cursor = 'Hand'; $ui.Keep.SetBounds(24, $y, 260, 20)
+    $ui.Keep.add_Click({ Set-SetupSignMode $this.FindForm() 'summary' })
+    $y += 24
+    $fp.Controls.AddRange(@($ui.Message, $ui.Keep))
+    $fp.SetBounds(0, 0, $W, $y)
+    $pg.Controls.AddRange(@($sp, $fp))
+    $pageH = $y
+
+    # ---- step 2: a few choices; everything else has a sensible start and is in Settings
+    $pg = New-Object Windows.Forms.Panel; $pg.BackColor = $script:P.Back; $pg.Location = New-Object Drawing.Point 0, $top
+    $ui.Pages['choices'] = $pg; $f.Controls.Add($pg)
+    $hx = 43   # hints line up with the text of the tick boxes
+    $y = 6
+    $ui.Briefing = New-SettingsCheck 'Show a morning briefing of my open tickets' ([bool]$S0.Briefing) $cw; $ui.Briefing.Location = New-Object Drawing.Point 24, $y
+    $y += 30
+    $at = New-CardLabel 'at' (Get-UiFont Text 9.5) ($script:P.Text); $at.SetBounds($hx, $y + 3, 22, 22)
+    $tc = Get-BriefingTimeChoices ([string]$S0.BriefingTime)
+    $ui.Times = $tc.Times
+    $ui.Time = New-SettingsCombo @($ui.Times | ForEach-Object { Format-TimeChoice $_ }) $tc.Index 120; $ui.Time.Location = New-Object Drawing.Point ($hx + 26), $y
+    $days = New-CardLabel $(if ($S0.BriefingWeekdaysOnly) { 'Monday to Friday' } else { 'every day' }) (Get-UiFont Text 9.5) ($script:P.Muted); $days.SetBounds($hx + 156, $y + 3, 200, 22)
+    $pg.Controls.AddRange(@($ui.Briefing, $at, $ui.Time, $days))
+    $y += 44
+    $ui.Sound = New-SettingsCheck 'Play a sound when a card appears' ([bool]$S0.CardSound) $cw; $ui.Sound.Location = New-Object Drawing.Point 24, $y
+    $pg.Controls.Add($ui.Sound)
+    $y += 38
+    $ui.Mentions = New-SettingsCheck 'Alert me when someone @mentions me' ([bool]$S0.IncludeMentionsOnOtherTickets) $cw; $ui.Mentions.Location = New-Object Drawing.Point 24, $y
+    $mh = New-CardLabel 'On tickets you watch, as well as your own' (Get-UiFont Text 8.5) ($script:P.Muted); $mh.SetBounds($hx, $y + 24, $cw - 20, 18)
+    $pg.Controls.AddRange(@($ui.Mentions, $mh))
+    $y += 54
+    # Output Messenger is asked about only on a PC that has it
+    if ($script:OmLoaded -and (Get-OmProgramDir)) {
+        $ui.Om = New-SettingsCheck 'Show my unread Output Messenger messages' ([bool]$S0.OutputMessenger) $cw; $ui.Om.Location = New-Object Drawing.Point 24, $y
+        $oh = New-CardLabel 'Read from Output Messenger on this PC, while you are signed in to it' (Get-UiFont Text 8.5) ($script:P.Muted); $oh.SetBounds($hx, $y + 24, $cw - 20, 18)
+        $pg.Controls.AddRange(@($ui.Om, $oh))
+        $y += 54
+    }
+    # start at sign-in: ticked for a first setup, as it is now when the setup is run again
+    $autoNow = [bool](Test-AutostartOn)
+    $ui.Autostart = New-SettingsCheck 'Start when I sign in to Windows' ($autoNow -or -not $Again) $cw; $ui.Autostart.Location = New-Object Drawing.Point 24, $y
+    $ah = New-CardLabel 'After about 1 minute. Also restarts it if it stops.' (Get-UiFont Text 8.5) ($script:P.Muted); $ah.SetBounds($hx, $y + 24, $cw - 20, 18)
+    $pg.Controls.AddRange(@($ui.Autostart, $ah))
+    $y += 54
+    $ui.Problem = New-CardLabel '' (Get-UiFont Text 9) $red; $ui.Problem.SetBounds(24, $y, $cw, 36)
+    $pg.Controls.Add($ui.Problem)
+    $pageH = [Math]::Max($pageH, $y + 36)
+
+    # ---- step 3: where to find the app
+    $pg = New-Object Windows.Forms.Panel; $pg.BackColor = $script:P.Back; $pg.Location = New-Object Drawing.Point 0, $top
+    $ui.Pages['done'] = $pg; $f.Controls.Add($pg)
+    $dh = New-CardLabel "You're all set" (Get-UiFont Semibold 12) ($script:P.Title); $dh.SetBounds(24, 6, $cw, 28)
+    $d1 = New-CardLabel "$AppName is watching your tickets. It lives in the system tray, next to the clock (it may be under the ^ arrow)." (Get-UiFont Text 9.5) ($script:P.Text); $d1.SetBounds(24, 42, $cw, 40)
+    $pg.Controls.AddRange(@($dh, $d1))
+    $y = 94
+    foreach ($line in @(
+            'A card appears in the corner of the screen when someone comments on or changes one of your tickets. It stays until you close it.',
+            'Click the tray icon to check for updates right away.',
+            'Right-click it for Recent updates, the Daily brief, My progress and Settings.')) {
+        $h = if ($line.Length -gt 70) { 38 } else { 20 }
+        $bl = New-CardLabel ([string][char]0x2022) (Get-UiFont Text 9.5) ($script:P.Muted); $bl.SetBounds(26, $y, 14, 20)
+        $tx = New-CardLabel $line (Get-UiFont Text 9.5) ($script:P.Text); $tx.SetBounds($hx, $y, $cw - 20, $h)
+        $pg.Controls.AddRange(@($bl, $tx))
+        $y += $h + 10
+    }
+    $ui.DoneNote = New-CardLabel '' (Get-UiFont Text 9) $red; $ui.DoneNote.SetBounds(24, $y + 6, $cw, 52)
+    $pg.Controls.Add($ui.DoneNote)
+    $pageH = [Math]::Max($pageH, $y + 60)
+
+    foreach ($p in $ui.Pages.Values) { $p.Size = New-Object Drawing.Size $W, $pageH }
+
+    # footer: a gray note on the left, Back and the main button on the right
+    $y = $top + $pageH
+    $footLine = New-Object Windows.Forms.Label; $footLine.BackColor = $script:P.Sep; $footLine.SetBounds(1, $y, $W - 2, 1)
+    $y += 14
+    $ui.Note = New-CardLabel '' (Get-UiFont Text 8.5) ($script:P.Muted); $ui.Note.SetBounds(24, $y + 1, $W - 48 - 216, 32)
+    $ui.Back = New-PillButton 'Back' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) ($W - 24 - 100 - 8 - 96) $y 96 30
+    $ui.Back.add_Click({ Set-SetupStep $this.FindForm() 'signin' })
+    $ui.Next = New-PillButton 'Next' $script:P.Accent ([Drawing.Color]::White) (Get-UiFont Semibold 9) ($W - 24 - 100) $y 100 30
+    $ui.Next.add_Click({ Invoke-SetupNext $this.FindForm() })
+    $f.Controls.AddRange(@($footLine, $ui.Note, $ui.Back, $ui.Next))
+    $f.Height = $y + 30 + 20
+
+    # Esc closes; Enter is the main button (except while the list of times is open)
+    $f.add_KeyDown({ param($sender, $evt)
+            if ($evt.KeyCode -eq 'Escape') { $sender.Close() }
+            elseif ($evt.KeyCode -eq 'Enter' -and -not ($sender.ActiveControl -is [Windows.Forms.ComboBox] -and $sender.ActiveControl.DroppedDown)) { $evt.SuppressKeyPress = $true; Invoke-SetupNext $sender } })
+    # closed before it was finished: the tray icon says how to get back to it
+    $f.add_FormClosed({ if ($script:SetupPending -and $script:IsMainApp) { Show-TrayMessage "Setup isn't finished" "$AppName starts watching once it is. Click this icon to go on." } })
+    $f.Region = New-Object Drawing.Region (Get-RoundPath $f.Width $f.Height $CardRadius)
+    $script:SetupForm = $f
+    Set-SetupStep $f 'signin'
+    $f.Show(); $f.Activate()
+    if ($ui.SignMode -eq 'fields') { foreach ($b in @($ui.Site, $ui.Email, $ui.Token)) { if (-not $b.Text) { [void]$b.Focus(); break } } }
 }
 
 # ---------------------------------------------------------------- updates (added 2026-12-17)
@@ -4732,6 +5025,12 @@ function Install-AppUpdate($latest) {
 
 # ---------------------------------------------------------------- the check loop
 function Invoke-Check {
+    # 2026-12-24 (after 1.5.6): nothing is checked until the first-time setup is finished
+    if ($script:SetupPending) {
+        $script:Status = 'Waiting for setup'
+        if ($script:Tray) { $script:Tray.Text = "$AppName`nFinish the setup to start" }
+        return
+    }
     try {
         $script:S = Get-Settings
         if ((Get-ThemeName) -ne $script:ThemeApplied) { Update-Theme }   # Theme edited in Settings, or Windows switched modes
@@ -4768,7 +5067,8 @@ function Invoke-Check {
     }
     if ($script:Timer) { $script:Timer.Interval = [Math]::Max(5, [int]$script:S.CheckEverySeconds) * 1000 }
     # 2026-12-17: look for a new version a minute after start, then every few hours (not while a window is being filled in)
-    if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen) -and -not (Test-FocusActive) -and -not (Test-NextStepOpen)) {
+    # if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen) -and -not (Test-FocusActive) -and -not (Test-NextStepOpen)) {   # before 2026-12-24 (after 1.5.6)
+    if ($script:IsMainApp -and $script:S.AutoUpdate -and (Get-Date) -ge $script:NextUpdateCheck -and -not (Test-SettingsOpen) -and -not (Test-SignInOpen) -and -not (Test-SetupOpen) -and -not (Test-FocusActive) -and -not (Test-NextStepOpen)) {
         $script:NextUpdateCheck = (Get-Date).AddHours([Math]::Max(1, [double]$script:S.UpdateCheckHours))
         Invoke-UpdateCheck
     }
@@ -4903,6 +5203,7 @@ function Invoke-CheckNoteTick {
 
 # a click on the tray icon, and Check now in its menu
 function Invoke-ManualCheck {
+    if ($script:SetupPending) { Show-SetupWindow; return }   # 2026-12-24 (after 1.5.6): the first-time setup comes first
     if ($script:ManualCheckBusy) { return }
     if (((Get-Date) - $script:ManualCheckAt).TotalSeconds -lt 2) { return }   # the second click of a double-click
     $script:ManualCheckBusy = $true
@@ -4918,6 +5219,10 @@ function Invoke-ManualCheck {
 
 # shown each time the menu opens: lines with nothing to do stay out of it
 function Update-TrayMenu($menu) {
+    # 2026-12-24 (after 1.5.6): until the first-time setup is finished the menu is Finish setup and Exit
+    $pending = [bool]$script:SetupPending
+    foreach ($it in $menu.Items) { $it.Visible = if ($it.Name -eq 'Setup') { $pending } elseif ($it.Name -eq 'Exit') { $true } else { -not $pending } }
+    if ($pending) { return }
     $menu.Items['Reminders'].Visible = [bool]$script:Snoozed.Count
     $menu.Items['Dismiss'].Visible = [bool]$script:CardOrder.Count
     $menu.Items['Pause'].Checked = [bool]$script:Paused
@@ -4925,6 +5230,9 @@ function Update-TrayMenu($menu) {
 
 function New-TrayMenu {
     $menu = New-Object Windows.Forms.ContextMenuStrip
+    # 2026-12-24 (after 1.5.6): shown only until the first-time setup is finished (Update-TrayMenu)
+    $miSetup = $menu.Items.Add('Finish setup...', $null, { Show-SetupWindow }); $miSetup.Name = 'Setup'; $miSetup.Visible = $false
+    $miSetup.Font = New-Object Drawing.Font($miSetup.Font, [Drawing.FontStyle]::Bold)
     # bold = what a click on the icon does
     $miCheck = $menu.Items.Add('Check now', $null, { Invoke-ManualCheck }); $miCheck.Font = New-Object Drawing.Font($miCheck.Font, [Drawing.FontStyle]::Bold)
     [void]$menu.Items.Add('Recent updates...', $null, { Show-RecentWindow })
@@ -4959,7 +5267,8 @@ function New-TrayMenu {
     $miDismiss = $menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards }); $miDismiss.Name = 'Dismiss'
     [void]$menu.Items.Add('-')
     [void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
-    [void]$menu.Items.Add('Exit', $null, { Exit-App })
+    # [void]$menu.Items.Add('Exit', $null, { Exit-App })   # before 2026-12-24 (after 1.5.6): it has a name now, so it stays during the setup
+    $miExit = $menu.Items.Add('Exit', $null, { Exit-App }); $miExit.Name = 'Exit'
     $menu.add_Opening({ param($sender, $evt) Update-TrayMenu $sender })
     $menu
 }
@@ -5082,6 +5391,16 @@ if (-not $script:LastScanUtc) { $script:LastScanUtc = $nowUtc }                 
 elseif (($nowUtc - $script:LastScanUtc).TotalHours -gt $S.CatchUpHours) { $script:LastScanUtc = $nowUtc.AddHours(-$S.CatchUpHours) }
 if (-not (Test-Path $TicketsPath)) { Save-Tickets }
 
+# 2026-12-24 (after 1.5.6): a new install starts with the first-time setup and checks nothing until it is finished.
+# Someone who was signed in before the setup existed is noted as set up. With a settings file that cannot be read
+# the question is left for a later start.
+$setupState = if ($script:SettingsProblem) { 'done' } else { Get-SetupState ([bool](ConvertTo-SettingFlag $S.SetupDone $false)) ([bool](Test-JiraToken)) (Test-Path $SetupMarkPath) }
+if ($setupState -eq 'mark') {
+    $setupProblem = Save-SettingValues @{ SetupDone = $true }
+    if ($setupProblem) { Write-Log "Could not note that the setup is done: $setupProblem" } else { $script:S = Get-Settings }
+}
+elseif ($setupState -eq 'ask') { $script:SetupPending = $true; Write-Log 'First start: waiting for the first-time setup' }
+
 $script:Tray = New-Object Windows.Forms.NotifyIcon
 $script:Tray.Icon = $script:AppIcon
 $script:Tray.Text = $AppName
@@ -5186,7 +5505,10 @@ if (Test-Path $updated) {
 # downloaded versions (update\v1.2.0 and so on) are no longer needed once the app runs
 Get-ChildItem (Join-Path $StateDir 'update') -Directory -Filter 'v*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 # 2026-12-17: not signed in yet (a new install): ask for the sign-in in a window, instead of a PowerShell prompt in Setup
-if (-not (Test-JiraToken)) { Show-SignInWindow "Welcome! Sign in once and $AppName will show your Jira updates as they happen." }
+# if (-not (Test-JiraToken)) { Show-SignInWindow "Welcome! Sign in once and $AppName will show your Jira updates as they happen." }   # before 2026-12-24 (after 1.5.6)
+# 2026-12-24 (after 1.5.6): a new install gets the first-time setup (the sign-in is its first step)
+if ($script:SetupPending) { Show-SetupWindow }
+elseif (-not (Test-JiraToken)) { Show-SignInWindow "Sign in and $AppName will show your Jira updates as they happen." }
 Invoke-Check
 $script:Timer.Start()
 if ($script:CardTimer) { $script:CardTimer.Start() }

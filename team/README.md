@@ -11,13 +11,17 @@ It gets everything straight from Jira, so **Outlook doesn't need to be open** (o
 ## Set it up
 1. Unzip the folder anywhere, for example in Downloads.
 2. Double-click **Setup.cmd**. It installs the app and starts it.
-3. A **Sign in to Jira** window opens. Fill in:
+3. A **Welcome** window opens (the first-time setup; the app checks nothing until you finish it). Step 1 is the Jira sign-in. Fill in:
    - **Jira site:** your company's Jira address, as it appears in the address bar when you open Jira (for example `yourcompany.atlassian.net`)
    - **Work email:** the email you sign in to Jira with
    - **API token:** click **Get a token**. On that page, check it's signed in with your **work** Atlassian account (top right), click **Create API token** (not "with scopes"), name it `Jira Ticket Watch`, copy it and paste it in the box.
 4. Click **Connect**. The app checks your sign-in with Jira before saving it.
+5. Step 2 asks a few things, each already set to a sensible start: the morning briefing and its time, the card sound, alerts when you are @mentioned, Output Messenger messages (asked only on a PC that has it), and starting with Windows. Click **Finish**. You can change all of them later in **Settings**.
+6. Step 3 says where to find the app. Click **Done**.
 
 If Jira turns the sign-in down, the window says why and what to check. It's almost always a token made while signed in to a personal Atlassian account, a personal email, or a scoped token.
+
+Closed the Welcome window before the end? Click the tray icon and it opens again where you left off. To go through it again later: **Settings…** > **Maintenance** > **Run setup again**.
 
 That's it. The app runs now and every time you sign in to Windows (about a minute after; turn this off or on in **Settings** > **Start when I sign in to Windows**). Look for the envelope icon in the system tray; it may be under the **^** arrow. After setup you can delete the unzipped folder.
 

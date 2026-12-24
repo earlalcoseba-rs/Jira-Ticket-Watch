@@ -73,11 +73,14 @@ Start-Sleep -Seconds 6
 $running = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like "*$install*JiraTicketWatch.ps1*" }).Count
 if ($running) {
     Write-Host 'Running. Look for the envelope icon in the system tray (it may be under the ^ arrow).' -ForegroundColor Green
-    if (-not (Test-Path (Join-Path $data 'jira-token.bin'))) { Write-Host 'A "Sign in to Jira" window opens next: fill in your Jira site, email and API token there.' -ForegroundColor Green }
+    # if (-not (Test-Path (Join-Path $data 'jira-token.bin'))) { Write-Host 'A "Sign in to Jira" window opens next: fill in your Jira site, email and API token there.' -ForegroundColor Green }   # before 2026-12-24 (after 1.5.6)
+    # 2026-12-24 (after 1.5.6): a new install opens the first-time setup (sign-in, then a few choices)
+    if (-not (Test-Path (Join-Path $data 'jira-token.bin'))) { Write-Host 'A "Welcome" window opens next: sign in to Jira there (site, email, API token) and pick how the app works. It starts watching once you finish.' -ForegroundColor Green }
 }
 else { Write-Host "It did not start. Details may be in $data\watcher.log" -ForegroundColor Red }
 
 Write-Host ''
-Write-Host 'Try it: right-click the tray icon for Recent updates, Today''s briefing, Theme (light / dark) and Settings.'
+# Write-Host 'Try it: right-click the tray icon for Recent updates, Today''s briefing, Theme (light / dark) and Settings.'   # before 2026-12-24 (after 1.5.6): the menu changed in 1.5.4
+Write-Host 'Try it: click the tray icon to check for updates now; right-click it for Recent updates, the Daily brief and Settings.'
 Write-Host 'To send yourself a sample card, run:'
 Write-Host "  powershell -ExecutionPolicy Bypass -File `"$install\JiraTicketWatch.ps1`" -TestToast"
