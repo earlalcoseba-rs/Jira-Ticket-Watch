@@ -141,7 +141,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.5.2'   # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
 # $AppVersion = '1.5.3'   # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
 # $AppVersion = '1.5.4'   # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
-$AppVersion = '1.5.5'     # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
+# $AppVersion = '1.5.5'   # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
+$AppVersion = '1.5.6'     # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -216,6 +217,9 @@ $Defaults = [ordered]@{
     OutputMessengerClearViewed    = $false
     # 2026-12-24 (after 1.5.4): seconds the note stays that a click on the tray icon shows ("No new updates"); 2 to 60
     CheckNoteSeconds              = 5
+    # 2026-12-24 (after 1.5.5): true = a purple card for every message you receive, also one you have read by the time
+    # the app checks (the chat was open). Such a card stays until you close it. false = a card only for unread messages.
+    OutputMessengerCardAll        = $false
 }
 
 # Break tests, 2026-12-23: a value of the wrong kind in settings.json was taken as it came. "false" in quotes counted
@@ -229,7 +233,7 @@ $script:SettingsProblem = ''
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there); OutputMessengerCardAll: true/false, true shows a card for every message you receive, also one you have already read in an open chat (that card stays until you close it; false: a card only for unread messages). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
     # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
     # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
@@ -785,6 +789,7 @@ function ConvertTo-PlainEvent($e) {
         Summary = $e.Summary; Reason = $e.Reason; Url = $e.Url; EntryId = $e.EntryId
         Priority = [string]$e.Priority; Due = [string]$e.Due   # 2026-12-17, for Focus mode
         Source = [string]$e.Source; Title = [string]$e.Title   # 1.5.0: 'om' and the person or room, for Output Messenger cards
+        Seen = [bool]$e.Seen   # 2026-12-24 (after 1.5.5): a chat message that was already read when its card was made (OutputMessengerCardAll)
     }
 }
 
@@ -799,6 +804,7 @@ function ConvertTo-CardEvent($o) {
         Summary = [string]$o.Summary; Reason = [string]$o.Reason; Url = [string]$o.Url; EntryId = [string]$o.EntryId; Subject = ''
         Priority = [string]$o.Priority; Due = [string]$o.Due
         Source = [string]$o.Source; Title = [string]$o.Title   # 1.5.0
+        Seen = [bool]$o.Seen   # 2026-12-24 (after 1.5.5)
     }
 }
 
@@ -1665,6 +1671,12 @@ $OmListColor       = [Drawing.Color]::FromArgb(137, 58, 180)   # purple text in 
 # function Test-OmOn { [bool]$script:OmLoaded -and [bool]$script:S.OutputMessenger }   # before the break tests (2026-12-23): "false" in quotes counted as on
 function Test-OmOn { [bool]$script:OmLoaded -and (ConvertTo-SettingFlag $script:S.OutputMessenger $false) }
 
+# 2026-12-24 (after 1.5.5), Earl: while you chat, every message is read as it arrives, so no card ever showed and the
+# app seemed to do nothing. With OutputMessengerCardAll on, every message you receive gets a card. One that was already
+# read when its card was made is marked Seen, and a card holding such a message does not close by itself (it would
+# close at once): it stays until you close it. Off, it is as before: a card only for unread messages.
+function Test-OmCardAll { [bool](ConvertTo-SettingFlag $script:S.OutputMessengerCardAll $false) }
+
 # how many days back the briefing looks for unread messages: a whole number from 0 to 3650, 14 when the setting is not a number
 function Get-OmDays { [int][Math]::Min(3650, [Math]::Max(0, [double](ConvertTo-SettingNumber $script:S.OutputMessengerDays 14))) }
 
@@ -1795,6 +1807,7 @@ function Close-ReadOmCards($p) {
     foreach ($k in @($script:CardOrder)) {
         $card = $script:CardMap[$k]
         if (-not $card -or $card.Reminder -or -not (Test-OmEvent @($card.Events)[-1])) { continue }
+        if (@($card.Events | Where-Object { $_.Seen }).Count) { continue }   # 2026-12-24 (after 1.5.5): shown although already read (OutputMessengerCardAll): stays until you close it
         $ids = @($card.Events | ForEach-Object { Get-OmEventIds $_ })
         if ($ids.Count) { $byCard[$k] = $ids; [void]$all.AddRange($ids) }
     }
@@ -1862,6 +1875,12 @@ function Invoke-OmCheck {
         if ($got.Count) {
             $rowEvents = @(Group-OmConversation $got | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
             $cardEvents = @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
+            # 2026-12-24 (after 1.5.5): OutputMessengerCardAll: a card for every message, read or not; the read ones are marked
+            if (Test-OmCardAll) {
+                $unreadNow = @{}; foreach ($m in $new) { $unreadNow[[string]$m.Id] = $true }
+                foreach ($e in $rowEvents) { $e | Add-Member NoteProperty Seen ([bool](Test-OmEntryViewed ([string]$e.EntryId) $unreadNow)) -Force }
+                $cardEvents = $rowEvents
+            }
             $script:CheckNew = [int]$script:CheckNew + $cardEvents.Count   # 2026-12-24 (after 1.5.3): unread chats count as new in the tray icon's note
             Send-OmNotifications $rowEvents $cardEvents
         }
@@ -4196,6 +4215,9 @@ function Show-SettingsWindow {
     # 2026-12-23 (after 1.5.1): viewed chats leave Recent updates by themselves, or wait for Clear viewed chats
     $ui.OmClear = New-SettingsCheck 'Clear viewed chats from Recent updates' ([bool]$S0.OutputMessengerClearViewed) $cw
     $y = Add-SettingsRow $pn '' $ui.OmClear $y 'Off: they stay until you press Clear viewed chats.'
+    # 2026-12-24 (after 1.5.5): a card also for a message you read as it arrived (you were in that chat)
+    $ui.OmCardAll = New-SettingsCheck 'Show a card for every message I receive' ([bool]$S0.OutputMessengerCardAll) $cw
+    $y = Add-SettingsRow $pn '' $ui.OmCardAll $y 'Also ones you read right away; those stay until closed.'
     $pn.Tag = $y
 
     # Appearance
@@ -4359,6 +4381,7 @@ function Save-SettingsWindow($f) {
         OutputMessenger               = [bool]$ui.Om.Checked   # 1.5.0
         OutputMessengerClearViewed    = [bool]$ui.OmClear.Checked   # 2026-12-23 (after 1.5.1)
         CheckNoteSeconds              = [int]$ui.NoteSecs.Value     # 2026-12-24 (after 1.5.4)
+        OutputMessengerCardAll        = [bool]$ui.OmCardAll.Checked # 2026-12-24 (after 1.5.5)
     }
     # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
     if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {
