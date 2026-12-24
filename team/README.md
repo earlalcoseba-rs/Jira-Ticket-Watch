@@ -70,18 +70,17 @@ Tray icon > **My progress…** opens the **My weekly progress** tab; **My monthl
 Use **‹** and **›** to look at past weeks and months. Past ones are remembered, so they show right away; **Refresh** asks Jira again. Click a number to see those tickets in Jira. "Documentation" means tickets with "documentation" in the title; to change that, edit `DocumentationJql` with **Edit the settings file…** in Settings.
 
 ## Tray icon menu
-Right-click the envelope icon:
+**Click** the envelope icon to check for updates right away. A small note in the bottom-right corner says what it found, for example "No new updates", and goes away by itself after 5 seconds.
+
+**Right-click** it for the menu:
+- **Check now:** the same as a click on the icon.
 - **Recent updates…:** everything you were notified about, with the comment text.
-- **Check for updates:** new versions of the app install by themselves (it checks every few hours), and the app restarts on its own. Your settings, token and cards stay. This checks right away. You can turn automatic updates off in **Settings…**.
-- **Clear cache:** throws away what the app saved to work faster (your ticket list, progress numbers) and loads it again from Jira. Use it when a number or a ticket looks out of date. Your settings, sign-in, Recent updates, open cards, reminders and notes stay.
-- **Clear memory:** gives the memory the app isn't using back to Windows. Nothing is lost, and the app takes some back as it works.
 - **Daily brief…**, **My progress…:** the window with the Daily brief and progress tabs.
 - **Your tickets…:** the tickets the app counts as yours. It syncs with Jira every 10 minutes.
-- **Check now**, **Dismiss all notifications**.
-- **Focus**, **Reminders** (see above), **Pause notifications**.
-- **Theme:** Light, Dark or Match Windows.
-- **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, the theme and updates. Changes apply when you click **Save**, except **Card solidity**: the cards change as you drag it (a sample card shows if none are open). **Edit the settings file…** at the bottom opens the raw file for anything else. The sections are tabs down the left side of the window; click one, or press Ctrl+Tab for the next.
-- **Open Jira**, **Exit**. After Exit the app stays closed until you start it or sign in to Windows again. If it ever stops by itself, it starts again within 5 minutes (as long as **Start when I sign in to Windows** is on in Settings).
+- **Open Jira**.
+- **Focus**, **Pause notifications**. **Reminders** shows while you have a reminder set, and **Dismiss all notifications** while cards are open.
+- **Settings…:** a window for your sign-in, projects to always include, names to ignore, @mentions, how often to check, cards shown at once, card solidity, sound, the briefing's time and days, the theme and updates. It also has what used to be in this menu: **Jira** > **Change sign-in...**, **Appearance** > Theme (Light, Dark or Match Windows), **Updates** > **Check for updates now** (new versions install by themselves every few hours anyway), and **Maintenance** > **Clear cache** (loads your tickets and progress numbers again from Jira; use it when a number or a ticket looks out of date) and **Clear memory** (gives unused memory back to Windows). Neither removes anything of yours. Changes apply when you click **Save**, except **Card solidity**: the cards change as you drag it (a sample card shows if none are open). **Edit the settings file…** at the bottom opens the raw file for anything else. The sections are tabs down the left side of the window; click one, or press Ctrl+Tab for the next.
+- **Exit**. After Exit the app stays closed until you start it or sign in to Windows again. If it ever stops by itself, it starts again within 5 minutes (as long as **Start when I sign in to Windows** is on in Settings).
 
 To see a sample card, run:
 ```
@@ -97,6 +96,6 @@ powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\Jira Ticket Wa
 - @mentions only alert on tickets you're assigned to, reported, watch, or that are in a project listed in `AlwaysIncludeProjects`. Jira has no reliable way to search for mentions anywhere else.
 - When your PC is offline, the tray says "Problem reaching Jira". Once it's back, you get the updates you missed (up to 12 hours).
 - The cards show on your main screen.
-- When the API token expires, the **Sign in to Jira** window opens by itself so you can paste a new one. You can also open it any time: tray icon > **Jira sign-in…**.
+- When the API token expires, the **Sign in to Jira** window opens by itself so you can paste a new one. You can also open it any time: tray icon > **Settings…** > **Jira** > **Change sign-in...**.
 
 Problems? Details are in `%LOCALAPPDATA%\JiraTicketWatch\watcher.log`.

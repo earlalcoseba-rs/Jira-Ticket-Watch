@@ -139,7 +139,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.5.0'   # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
 # $AppVersion = '1.5.1'   # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
 # $AppVersion = '1.5.2'   # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
-$AppVersion = '1.5.3'     # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
+# $AppVersion = '1.5.3'   # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
+$AppVersion = '1.5.4'     # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -1598,6 +1599,7 @@ function Update-CardStack {
             catch { }
         }
     }
+    Set-CheckNotePlace   # 2026-12-24 (after 1.5.3): the tray icon's note steps to the left of what is in the corner now
 }
 
 # runs every second in the tray app: tidies closed cards, picks up cards from -TestToast / -OnlyKey,
@@ -1857,6 +1859,7 @@ function Invoke-OmCheck {
         if ($got.Count) {
             $rowEvents = @(Group-OmConversation $got | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
             $cardEvents = @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
+            $script:CheckNew = [int]$script:CheckNew + $cardEvents.Count   # 2026-12-24 (after 1.5.3): unread chats count as new in the tray icon's note
             Send-OmNotifications $rowEvents $cardEvents
         }
         Close-ReadOmCards $p
@@ -4053,6 +4056,7 @@ $SettingsTabs = @(
     @{ Id = 'look'; Text = 'Appearance' }
     @{ Id = 'windows'; Text = 'Windows' }
     @{ Id = 'updates'; Text = 'Updates' }
+    @{ Id = 'care'; Text = 'Maintenance' }   # 2026-12-24 (after 1.5.3): Clear cache and Clear memory, moved here from the tray menu
 )
 
 # one tab's page: a panel to the right of the tab names; only the page of the tab in view is shown
@@ -4212,6 +4216,23 @@ function Show-SettingsWindow {
     $check.add_Click({ $this.FindForm().Close(); Invoke-UpdateCheck -Manual })
     $verHint = if (Test-DevCopy) { "Version $AppVersion (development copy, not updated)" } else { "You have version $AppVersion" }
     $y = Add-SettingsRow $pn 'Version' $check $y $verHint
+    $pn.Tag = $y
+
+    # Maintenance (2026-12-24, after 1.5.3): Clear cache and Clear memory, moved here from the tray menu. Each works
+    # at once (no Save needed) and says what it did next to its button.
+    $pn = New-SettingsPage $f 'care' $px $top $W
+    $y = Add-SettingsHeading $pn 'Maintenance' 0
+    $cc = New-PillButton 'Clear cache' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 120 28
+    $ui.CacheNote = New-CardLabel '' (Get-UiFont Text 9) ($script:P.Muted); $ui.CacheNote.SetBounds(224 + 130, $y + 5, $cw - 130, 20); $pn.Controls.Add($ui.CacheNote)
+    $cc.add_Click({ $u = $this.FindForm().Tag; $u.CacheNote.Text = 'Clearing...'; $u.CacheNote.Refresh(); $u.CacheNote.Text = [string]@(Clear-AppCache -Return)[-1] })
+    $y = Add-SettingsRow $pn 'Cache' $cc $y 'Loads your tickets and progress again from Jira'
+    $cm = New-PillButton 'Clear memory' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 120 28
+    $ui.MemoryNote = New-CardLabel "Using $(Get-AppMemoryMB) MB now" (Get-UiFont Text 9) ($script:P.Muted); $ui.MemoryNote.SetBounds(224 + 130, $y + 5, $cw - 130, 20); $pn.Controls.Add($ui.MemoryNote)
+    $cm.add_Click({ $u = $this.FindForm().Tag; $u.MemoryNote.Text = [string]@(Clear-AppMemory -Return)[-1] })
+    $y = Add-SettingsRow $pn 'Memory' $cm $y 'Gives memory the app is not using back to Windows'
+    $keep = New-CardLabel 'Your settings, sign-in, cards, reminders and Recent updates stay as they are.' (Get-UiFont Text 8.5) ($script:P.Muted)
+    $keep.SetBounds(24, $y + 8, $W - 48, 18); $pn.Controls.Add($keep)
+    $y += 30
     $pn.Tag = $y
 
     # every page is as tall as the tallest one (or the tab names), so the window keeps its size from tab to tab
@@ -4537,6 +4558,7 @@ function Show-TrayMessage([string]$Title, [string]$Text) {
 
 # ---------------------------------------------------------------- Clear cache, Clear memory (added 2026-12-23)
 # Two items in the tray menu (and -ClearCache / -ClearMemory from a PowerShell window, for the running app).
+# 2026-12-24 (after 1.5.3): the two are now buttons under Settings > Maintenance, no longer in the tray menu.
 #
 # Clear cache: throws away what the app keeps only to save time, and has it fetched or worked out again:
 #   the progress numbers of past weeks and months (progress-cache.json and the copy in memory), this week's and the
@@ -4555,7 +4577,9 @@ function Get-AppMemoryMB {
     try { $p.Refresh(); [int][Math]::Round($p.WorkingSet64 / 1MB) } finally { $p.Dispose() }
 }
 
-function Clear-AppCache {
+# function Clear-AppCache {   # before 2026-12-24 (after 1.5.3)
+# -Return (2026-12-24): give the result back as one short line, for Settings > Maintenance, instead of a tray message
+function Clear-AppCache([switch]$Return) {
     $bytes = 0L; $files = 0
     try {
         # files that are only copies of something that can be had again
@@ -4586,15 +4610,18 @@ function Clear-AppCache {
             if ((Test-HubOpen) -and $script:Hub.Tab) { $script:Hub.Drawn[$script:Hub.Tab] = ''; Update-HubTab $script:Hub.Tab -Force }
             Invoke-Check
         }
+        if ($Return) { return 'Cleared. Loading again.' }
         Show-TrayMessage 'Cache cleared' "Your ticket list and progress numbers are being loaded again from Jira.$(if ($files) { " Removed $files saved file$(if ($files -ne 1) { 's' }) ($([Math]::Max(1, [Math]::Round($bytes / 1KB))) KB)." })"
     }
     catch {
         Write-Log "Clear cache failed: $($_.Exception.Message)"
+        if ($Return) { return "Couldn't. See watcher.log." }
         Show-TrayMessage "Couldn't clear the cache" 'Details are in watcher.log.'
     }
 }
 
-function Clear-AppMemory {
+# function Clear-AppMemory {   # before 2026-12-24 (after 1.5.3)
+function Clear-AppMemory([switch]$Return) {
     try {
         $before = Get-AppMemoryMB
         foreach ($f in @($script:CardTrash)) { try { $f.Dispose() } catch { } }
@@ -4609,10 +4636,12 @@ function Clear-AppMemory {
         Start-Sleep -Milliseconds 150
         $after = Get-AppMemoryMB
         Write-Log "Memory cleared: $before MB before, $after MB after"
+        if ($Return) { return "$before MB before, $after MB now" }
         Show-TrayMessage 'Memory cleared' "The app was using $before MB and now uses $after MB. It takes some back as it works."
     }
     catch {
         Write-Log "Clear memory failed: $($_.Exception.Message)"
+        if ($Return) { return "Couldn't. See watcher.log." }
         Show-TrayMessage "Couldn't clear memory" 'Details are in watcher.log.'
     }
 }
@@ -4679,7 +4708,9 @@ function Invoke-Check {
         $now = (Get-Date).ToUniversalTime()
         # look back a few minutes past the last check, as Jira's search can lag a little; Shown stops repeats
         $since = $script:LastScanUtc.AddMinutes(-3)
+        $script:CheckNew = 0   # 2026-12-24 (after 1.5.3): counted for the note a click on the tray icon shows
         $events = Invoke-JiraScan $since
+        $script:CheckNew = @($events | Where-Object { $_ }).Count
         if ($script:ScanOk) { $script:LastScanUtc = $now }   # offline: the next good check covers the gap
         Send-Notifications $events
         Invoke-OmCheck   # 1.5.0 (2026-12-23): unread Output Messenger messages, when turned on in Settings
@@ -4727,6 +4758,176 @@ function Exit-App {
     try { Set-Content -Path $ClosedPath -Value (Get-SignInId) -Encoding ASCII } catch { Write-Log "Could not save that you chose Exit: $($_.Exception.Message)" }
     Write-Log 'Closed with Exit'
     Stop-App
+}
+
+# ---------------------------------------------------------------- the tray icon: click to check, a short menu (2026-12-24, after 1.5.3)
+# Earl: the menu had grown to 17 lines. It now holds only what you reach for during the day. What you set once is in
+# Settings: the Jira sign-in (Jira), the theme (Appearance), Check for updates (Updates), and Clear cache and Clear
+# memory (Maintenance). Reminders and Dismiss all notifications show only while there is something for them to do.
+# A click on the icon checks now, and a small note in the corner says what was found; it goes away by itself after
+# 5 seconds (or at a click). Check now in the menu does the same. Before, a double-click opened Recent updates.
+$CheckNoteSeconds = 5
+$script:CheckNew = 0                            # new updates found by the check that just ran (Jira and unread chats)
+$script:CheckNote = $null                       # the note: its form, labels and timer
+$script:ManualCheckBusy = $false
+$script:ManualCheckAt = [datetime]::MinValue
+
+# what the note says after a check: @{ Title; Text; Kind } (Kind: ok, new or problem)
+function Get-CheckNoteText([int]$New, [bool]$Ok, [string]$Status, [int]$Tickets, [bool]$Paused, [bool]$Focus, [datetime]$At = (Get-Date)) {
+    $when = "Checked $($At.ToString('h:mm tt'))"
+    if (-not $Ok) {
+        $why = switch ($Status) {
+            'Not signed in to Jira' { 'Sign in under Settings, on the Jira tab' }
+            'Jira sign-in failed' { 'Jira did not take your sign-in; see Settings, Jira' }
+            'Reading your name from Jira' { 'Still reading your name from Jira; try again' }
+            default { if ($Status -and $Status -ne 'Watching' -and $Status -ne 'Starting') { "$Status. It tries again by itself." } else { 'It tries again by itself.' } }
+        }
+        return @{ Title = "Couldn't check Jira"; Text = $why; Kind = 'problem' }
+    }
+    if ($New -le 0) {
+        return @{ Title = 'No new updates'; Text = "$when $Dot watching $Tickets ticket$(if ($Tickets -ne 1) { 's' })"; Kind = 'ok' }
+    }
+    $text = if ($Paused) { 'Notifications are paused; see Recent updates' } elseif ($Focus) { 'Shown when your focus ends, unless urgent' } else { $when }
+    @{ Title = "$New new update$(if ($New -ne 1) { 's' })"; Text = $text; Kind = 'new' }
+}
+
+function Get-CheckNoteColor([string]$Kind) {
+    switch ($Kind) {
+        'ok' { [Drawing.Color]::FromArgb(52, 199, 89) }
+        'new' { $script:P.Accent }
+        'problem' { [Drawing.Color]::FromArgb(255, 69, 58) }
+        default { $script:P.Muted }
+    }
+}
+
+function Test-CheckNoteOpen { [bool]($script:CheckNote -and $script:CheckNote.Form -and -not $script:CheckNote.Form.IsDisposed) }
+
+function Close-CheckNote {
+    $n = $script:CheckNote
+    if (-not $n) { return }
+    $script:CheckNote = $null
+    try { $n.Timer.Stop(); $n.Timer.Dispose() } catch { }
+    if ($n.Form -and -not $n.Form.IsDisposed) { $n.Form.Hide(); [void]$script:CardTrash.Add($n.Form) }
+}
+
+# where it sits: the bottom-right corner, or just to the left of what is already there (cards, the briefing, the
+# focus bar), so it never covers them and they do not have to move for it
+function Set-CheckNotePlace {
+    if (-not (Test-CheckNoteOpen)) { return }
+    $f = $script:CheckNote.Form
+    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $margin = 14; $gap = 8; $left = $null
+    $corner = @($script:FocusBar, $script:BriefingForm, $script:CardStrip) + @($script:CardMap.Values | ForEach-Object { $_.Form })
+    foreach ($c in $corner) { if ($c -and -not $c.IsDisposed -and $c.Visible -and ($null -eq $left -or $c.Left -lt $left)) { $left = $c.Left } }
+    $x = if ($null -ne $left) { $left - $gap - $f.Width } else { $wa.Right - $margin - $f.Width }
+    $f.Location = New-Object Drawing.Point ([Math]::Max($wa.Left + $margin, $x)), ($wa.Bottom - $margin - $f.Height)
+}
+
+# -Stay: no countdown yet (the "Checking" line, replaced by the result a moment later)
+function Show-CheckNote([string]$Title, [string]$Text = '', [string]$Kind = 'ok', [switch]$Stay) {
+    if (-not $script:IsMainApp) { return }
+    if (-not $script:CardsAvailable) { if (-not $Stay) { Show-TrayMessage $Title $Text }; return }
+    if (-not (Test-CheckNoteOpen)) {
+        $f = New-Object JMW.CardForm
+        $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+        $f.BackColor = $script:P.Back; $f.Width = 300; $f.Height = 50; $f.Text = "$AppName - check"
+        $f.add_Paint({ param($sender, $evt)
+                Write-CardBorder $sender $evt.Graphics
+                $dotY = if ($script:CheckNote -and $script:CheckNote.Big) { $script:CheckNote.Big.Top + 5 } else { 12 }
+                $brush = New-Object Drawing.SolidBrush (Get-CheckNoteColor ([string]$sender.Tag))
+                try { $evt.Graphics.FillEllipse($brush, 16, $dotY, 10, 10) } finally { $brush.Dispose() } })
+        $big = New-CardLabel '' (Get-UiFont Semibold 10) ($script:P.Title); $big.SetBounds(36, 7, 252, 20)
+        $small = New-CardLabel '' (Get-UiFont Text 8.5) ($script:P.Muted); $small.SetBounds(36, 26, 252, 17)
+        $f.Controls.AddRange(@($big, $small))
+        foreach ($c in @($f, $big, $small)) { $c.Cursor = 'Hand'; $c.add_Click({ Close-CheckNote }) }
+        Set-CardShape $f
+        $f.Opacity = [Math]::Max($f.Opacity, 0.95)   # a line to glance at: almost solid
+        $timer = New-Object Windows.Forms.Timer
+        $timer.add_Tick({ Invoke-CheckNoteTick })
+        $script:CheckNote = @{ Form = $f; Big = $big; Small = $small; Timer = $timer; Fading = $false; Solid = $f.Opacity }
+    }
+    $n = $script:CheckNote
+    $n.Timer.Stop(); $n.Fading = $false; $n.Form.Opacity = $n.Solid
+    $n.Form.Tag = $Kind; $n.Big.Text = $Title; $n.Small.Text = $Text
+    $n.Small.Visible = [bool]$Text
+    $n.Big.Top = $(if ($Text) { 7 } else { 15 })   # one line only: in the middle
+    Set-CheckNotePlace
+    if (-not $n.Form.Visible) { $n.Form.Show() }
+    $n.Form.TopMost = $true
+    $n.Form.Invalidate(); $n.Form.Refresh()   # drawn now: the check that follows keeps the app busy for a moment
+    if (-not $Stay) { $n.Timer.Interval = [Math]::Max(1, $CheckNoteSeconds) * 1000; $n.Timer.Start() }
+}
+
+# the first tick comes when the 5 seconds are over; from then on it fades out, quickly, and closes
+function Invoke-CheckNoteTick {
+    $n = $script:CheckNote
+    if (-not $n -or -not (Test-CheckNoteOpen)) { Close-CheckNote; return }
+    if (-not $n.Fading) { $n.Fading = $true; $n.Timer.Interval = 40; return }
+    $o = $n.Form.Opacity - 0.12
+    if ($o -le 0.08) { Close-CheckNote } else { $n.Form.Opacity = $o }
+}
+
+# a click on the tray icon, and Check now in its menu
+function Invoke-ManualCheck {
+    if ($script:ManualCheckBusy) { return }
+    if (((Get-Date) - $script:ManualCheckAt).TotalSeconds -lt 2) { return }   # the second click of a double-click
+    $script:ManualCheckBusy = $true
+    try {
+        Show-CheckNote 'Checking for updates...' '' 'busy' -Stay
+        Invoke-Check
+        $r = Get-CheckNoteText ([int]$script:CheckNew) ([bool]$script:ScanOk) ([string]$script:Status) ([int]$script:Tickets.Count) ([bool]$script:Paused) ([bool]$script:Focus)
+        Show-CheckNote $r.Title $r.Text $r.Kind
+    }
+    catch { Write-Log "Check from the tray icon failed: $($_.Exception.Message)"; Close-CheckNote }
+    finally { $script:ManualCheckBusy = $false; $script:ManualCheckAt = Get-Date }
+}
+
+# shown each time the menu opens: lines with nothing to do stay out of it
+function Update-TrayMenu($menu) {
+    $menu.Items['Reminders'].Visible = [bool]$script:Snoozed.Count
+    $menu.Items['Dismiss'].Visible = [bool]$script:CardOrder.Count
+    $menu.Items['Pause'].Checked = [bool]$script:Paused
+}
+
+function New-TrayMenu {
+    $menu = New-Object Windows.Forms.ContextMenuStrip
+    # bold = what a click on the icon does
+    $miCheck = $menu.Items.Add('Check now', $null, { Invoke-ManualCheck }); $miCheck.Font = New-Object Drawing.Font($miCheck.Font, [Drawing.FontStyle]::Bold)
+    [void]$menu.Items.Add('Recent updates...', $null, { Show-RecentWindow })
+    [void]$menu.Items.Add('Daily brief...', $null, { Show-Hub 'brief' })
+    [void]$menu.Items.Add('My progress...', $null, { Show-Hub 'week' })
+    [void]$menu.Items.Add('Your tickets...', $null, { Show-TicketsWindow })
+    [void]$menu.Items.Add('Open Jira', $null, { Open-Url "https://$($script:S.JiraSite)/jira/your-work" })
+    [void]$menu.Items.Add('-')
+    $miFocus = New-Object Windows.Forms.ToolStripMenuItem 'Focus'
+    foreach ($mins in 25, 45, 90) { $it = $miFocus.DropDownItems.Add("$mins minutes", $null, { Start-Focus $this.Tag }); $it.Tag = $mins }
+    [void]$miFocus.DropDownItems.Add('-')
+    $miFocusEnd = $miFocus.DropDownItems.Add('End focus now', $null, { Stop-Focus }); $miFocusEnd.Name = 'End'
+    $miFocus.add_DropDownOpening({ $this.DropDownItems['End'].Enabled = [bool]$script:Focus })
+    [void]$menu.Items.Add($miFocus)
+    $miRem = New-Object Windows.Forms.ToolStripMenuItem 'Reminders'; $miRem.Name = 'Reminders'
+    [void]$miRem.DropDownItems.Add('(none)')
+    $miRem.add_DropDownOpening({
+            $this.DropDownItems.Clear()
+            if (-not $script:Snoozed.Count) { $none = $this.DropDownItems.Add('No reminders set (use Later on a card)'); $none.Enabled = $false; return }
+            foreach ($k in @($script:Snoozed.Keys | Sort-Object { $script:Snoozed[$_].Until })) {
+                $s = $script:Snoozed[$k]; $sum = [string]@($s.Events)[-1].Summary
+                if ($sum.Length -gt 40) { $sum = $sum.Substring(0, 39) + $Ellipsis }
+                $when = if ($s.Until.Date -eq (Get-Date).Date) { $s.Until.ToString('h:mm tt') } else { $s.Until.ToString('ddd h:mm tt') }
+                $it = $this.DropDownItems.Add("$when $Dot $k $Dot $sum (show now)", $null, { Resume-Card $this.Tag -Quiet }); $it.Tag = $k
+            } })
+    [void]$menu.Items.Add($miRem)
+    $miPause = $menu.Items.Add('Pause notifications', $null, {
+            $script:Paused = -not $script:Paused
+            $this.Checked = $script:Paused
+            Invoke-Check
+        }); $miPause.Name = 'Pause'
+    $miDismiss = $menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards }); $miDismiss.Name = 'Dismiss'
+    [void]$menu.Items.Add('-')
+    [void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
+    [void]$menu.Items.Add('Exit', $null, { Exit-App })
+    $menu.add_Opening({ param($sender, $evt) Update-TrayMenu $sender })
+    $menu
 }
 
 # ================================================================ main
@@ -4852,8 +5053,12 @@ $script:Tray.Icon = $script:AppIcon
 $script:Tray.Text = $AppName
 $script:Tray.Visible = $true
 $script:Tray.add_BalloonTipClicked({ Open-Url $script:BalloonUrl })
-$script:Tray.add_MouseDoubleClick({ Show-RecentWindow })
+# $script:Tray.add_MouseDoubleClick({ Show-RecentWindow })   # before 2026-12-24 (after 1.5.3)
+# 2026-12-24 (after 1.5.3): a click on the icon checks now and says what it found; the menu is shorter (New-TrayMenu)
+$script:Tray.add_MouseClick({ param($sender, $evt) if ($evt.Button -eq 'Left') { Invoke-ManualCheck } })
+$script:Tray.ContextMenuStrip = New-TrayMenu
 
+<# before 2026-12-24 (after 1.5.3): the menu with 17 lines, built here
 $menu = New-Object Windows.Forms.ContextMenuStrip
 $miRecent = $menu.Items.Add('Recent updates...', $null, { Show-RecentWindow }); $miRecent.Font = New-Object Drawing.Font($miRecent.Font, [Drawing.FontStyle]::Bold)
 # [void]$menu.Items.Add("Today's briefing...", $null, { [void](Show-Briefing -Manual) })   # before 2026-12-21
@@ -4916,6 +5121,7 @@ $miClearMemory.ToolTipText = 'Gives the memory the app is not using back to Wind
 # [void]$menu.Items.Add('Exit', $null, { Stop-App })   # before 2026-12-22
 [void]$menu.Items.Add('Exit', $null, { Exit-App })
 $script:Tray.ContextMenuStrip = $menu
+#>
 
 $script:Timer = New-Object Windows.Forms.Timer
 $script:Timer.Interval = [Math]::Max(5, [int]$S.CheckEverySeconds) * 1000
