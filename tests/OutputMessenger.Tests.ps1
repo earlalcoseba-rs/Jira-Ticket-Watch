@@ -165,6 +165,23 @@ Describe 'ConvertTo-OmMessage' {
         (ConvertTo-OmMessage (New-Row 18 'Sam Sample' 'Hi' -Unread $true) 'M202612' $Rooms).Unread | Should Be $true
         (ConvertTo-OmMessage (New-Row 19 'Sam Sample' 'Hi' -Unread $false) 'M202612' $Rooms).Unread | Should Be $false
     }
+    # 2026-12-24 (after 1.5.2)
+    It 'takes the time you read a message over its unread mark' {
+        $r = New-Row 20 'Sam Sample' 'Hi' -Unread 1
+        $r | Add-Member -NotePropertyName readd -NotePropertyValue '2026-12-22 10:33:01' -Force
+        (ConvertTo-OmMessage $r 'M202612' $Rooms).Unread | Should Be $false
+        $r.readd = '1900-01-01 00:00:00'
+        (ConvertTo-OmMessage $r 'M202612' $Rooms).Unread | Should Be $true
+        $r.readd = ''
+        (ConvertTo-OmMessage $r 'M202612' $Rooms).Unread | Should Be $true
+    }
+    It 'tells which chat a row belongs to' {
+        Get-OmChatKey ([pscustomobject]@{ user_id = '7'; groupchat_key = '' }) | Should Be 'user:7'
+        Get-OmChatKey ([pscustomobject]@{ user_id = ''; groupchat_key = 'room1@conference.example' }) | Should Be 'room:room1@conference.example'
+        Get-OmChatKey ([pscustomobject]@{ user_id = '7'; groupchat_key = 'room1@conference.example' }) | Should Be 'room:room1@conference.example'
+        Get-OmChatKey ([pscustomobject]@{ user_id = '0'; groupchat_key = $null }) | Should Be ''
+        Get-OmChatKey ([pscustomobject]@{ from_name = 'Sam Sample' }) | Should Be ''
+    }
 }
 
 Describe 'Group-OmConversation and ConvertTo-OmEvent' {
@@ -367,6 +384,72 @@ Describe 'Reading a log' {
         try { [void](Get-OmTables $p) } catch { $threw = $true }
         $threw | Should Be $true
         (Test-Path $p.Log) | Should Be $false
+    }
+
+    # 2026-12-24 (after 1.5.2): Output Messenger now and then leaves its unread mark on a message for good. Such a
+    # message stayed in the briefing whatever you did. These logs have the two extra columns that tell.
+    $cols2 = "$cols, user_id INTEGER, message_read_date TEXT"
+    $never = '1900-01-01 00:00:00'
+    function Add-TestRow($p, [string]$Type = 'R', [int]$Unread = 1, [string]$User = '7', [string]$Room = '', [string]$ReadDate = $never, [string]$Table = $cur) {
+        $u = if ($User) { $User } else { 'null' }
+        $g = if ($Room) { "'$Room'" } else { 'null' }
+        Invoke-TestSql $p.Log "insert into `"$Table`" (created_date, created_time, type, from_name, message, is_unread, user_id, groupchat_key, message_read_date) values ('$today', '09:00:00', '$Type', 'Sam Sample', 'hello', $Unread, $u, $g, '$ReadDate')"
+    }
+    It 'keeps a message unread while nothing says otherwise' {
+        $p = New-TestLog 'really' $cols2
+        Add-TestRow $p 'S' 0; Add-TestRow $p 'R' 0 -ReadDate "$today 08:00:00"; Add-TestRow $p 'R' 1
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 1
+        (@(Get-OmUnreadIds $p @("$cur`:1", "$cur`:2", "$cur`:3")) -join ',') | Should Be "$cur`:3"
+    }
+    It 'takes a message as read when the log has the time you read it, whatever its unread mark says' {
+        $p = New-TestLog 'readdate' $cols2
+        Add-TestRow $p 'R' 1 -ReadDate "$today 09:00:06"
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 0
+        @(Get-OmUnreadIds $p @("$cur`:1")).Count | Should Be 0
+        @((Get-OmNewMessages $p "$cur`:0" @{}).Messages)[0].Unread | Should Be $false
+    }
+    It 'takes a message as read once you have written in that chat after it' {
+        $p = New-TestLog 'wrote' $cols2
+        Add-TestRow $p 'R' 1; Add-TestRow $p 'S' 1
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 0
+        @(Get-OmUnreadIds $p @("$cur`:1")).Count | Should Be 0
+    }
+    It 'takes a message as read once a later message in that chat has the time you read it' {
+        $p = New-TestLog 'later' $cols2
+        Add-TestRow $p 'R' 1; Add-TestRow $p 'R' 0 -ReadDate "$today 09:05:00"
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 0
+        @(Get-OmUnreadIds $p @("$cur`:1")).Count | Should Be 0
+    }
+    It 'keeps it unread when what came later is in another chat' {
+        $p = New-TestLog 'other' $cols2
+        Add-TestRow $p 'R' 1 -User '7'
+        Add-TestRow $p 'S' 0 -User '8'; Add-TestRow $p 'R' 0 -User '8' -ReadDate "$today 09:05:00"
+        Add-TestRow $p 'S' 0 -User '' -Room 'room1@conference.example'
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 1
+        (@(Get-OmUnreadIds $p @("$cur`:1")) -join ',') | Should Be "$cur`:1"
+    }
+    It 'does the same for a room' {
+        $p = New-TestLog 'room' $cols2
+        Add-TestRow $p 'R' 1 -User '' -Room 'room1@conference.example'
+        Add-TestRow $p 'R' 1 -User '' -Room 'room2@conference.example'
+        Add-TestRow $p 'S' 0 -User '' -Room 'room1@conference.example'
+        $left = @(Get-OmUnread $p 14 @{})
+        $left.Count | Should Be 1
+        $left[0].RoomKey | Should Be 'room2@conference.example'
+        (@(Get-OmUnreadIds $p @("$cur`:1", "$cur`:2")) -join ',') | Should Be "$cur`:2"
+    }
+    It 'sees what you wrote in a later month too' {
+        $p = New-TestLog 'months' $cols2
+        $next = Get-OmTableName (Get-Date).AddMonths(1)
+        Invoke-TestSql $p.Log "create table `"$next`" (log_id INTEGER PRIMARY KEY AUTOINCREMENT, $cols2)"
+        Add-TestRow $p 'R' 1; Add-TestRow $p 'S' 0 -Table $next
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 0
+        @(Get-OmUnreadIds $p @("$cur`:1")).Count | Should Be 0
+    }
+    It 'does not take your own earlier message for a later one' {
+        $p = New-TestLog 'before' $cols2
+        Add-TestRow $p 'S' 0; Add-TestRow $p 'R' 0 -ReadDate "$today 08:00:00"; Add-TestRow $p 'R' 1; Add-TestRow $p 'R' 1
+        @(Get-OmUnread $p 14 @{}).Count | Should Be 2
     }
 }
 

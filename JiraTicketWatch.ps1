@@ -138,7 +138,8 @@ $ClosedPath   = Join-Path $StateDir 'closed.txt'       # you chose Exit: don't s
 # $AppVersion = '1.4.1'   # 2026-12-22: restarts by itself if it stops; Recent updates and Your tickets open only once
 # $AppVersion = '1.5.0'   # 2026-12-23: Output Messenger messages as purple cards (with suggested replies), in Recent updates and in the briefing
 # $AppVersion = '1.5.1'   # 2026-12-23: Settings with tabs down the left (fits a laptop screen, no scrollbars); My progress no longer scrolls sideways
-$AppVersion = '1.5.2'     # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
+# $AppVersion = '1.5.2'   # 2026-12-23: every chat message is listed, viewed or not; Clear viewed chats; Open chat also when Output Messenger is in the tray
+$AppVersion = '1.5.3'     # 2026-12-24: a chat message Output Messenger left marked unread for good no longer stays in the briefing
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -1846,6 +1847,13 @@ function Invoke-OmCheck {
         # still shown only for the ones you have not viewed yet.
         $got = @($res.Messages | Where-Object { $_.Time -ge $cut })
         $new = @($got | Where-Object { $_.Unread })
+        # 2026-12-24 (after 1.5.2): no card for a message Output Messenger left marked unread although you have
+        # written in that chat since, or read a later message there
+        if ($new.Count) {
+            $still = @{}
+            foreach ($id in @(Get-OmUnreadIds $p ([string[]]@($new | ForEach-Object { $_.Id })))) { $still[[string]$id] = $true }
+            $new = @($new | Where-Object { $still[[string]$_.Id] })
+        }
         if ($got.Count) {
             $rowEvents = @(Group-OmConversation $got | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })
             $cardEvents = @(Group-OmConversation $new | Sort-Object LastTime | ForEach-Object { ConvertTo-OmEvent $_ })

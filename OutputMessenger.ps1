@@ -142,6 +142,40 @@ function ConvertFrom-OmText([string]$m) {
     $t
 }
 
+# ---------------------------------------------------------------- is it really unread? (2026-12-24, after 1.5.2)
+# Output Messenger now and then leaves its unread mark (is_unread = 1) on a message for good: one that came in while
+# its chat was open, for one. The app took that mark as it was, so such a message stayed in the briefing whatever you
+# did, days later. Two more things in the log tell, and either one is enough to take a message as read:
+#   - the log has the time you read it (message_read_date), or
+#   - later in the same chat there is a message you wrote, or one with the time you read it.
+# A log without those columns (another Output Messenger version) is read the way it was before.
+
+# the time a message was read, as the log has it: nothing, or a 1900 date, means it was not
+function Test-OmReadDate($v) {
+    $s = ([string]$v).Trim()
+    if ($s -match '^(\d{4})-\d\d-\d\d') { return ([int]$Matches[1] -gt 1900) }
+    $false
+}
+
+# the chat a row belongs to: a room by its key, a person by their number in Output Messenger; '' when the row has neither
+function Get-OmChatKey($Row) {
+    $gk = ([string]$Row.groupchat_key).Trim()
+    if ($gk) { return "room:$gk" }
+    $u = ([string]$Row.user_id).Trim()
+    if ($u -and $u -ne '0') { return "user:$u" }
+    ''
+}
+
+# $Seen: chat -> @{ Table; Id } of the last row that shows you were in that chat (Get-OmLastSeen)
+function Test-OmReallyUnread([string]$Table, [long]$LogId, [string]$ChatKey, $ReadDate, [hashtable]$Seen) {
+    if (Test-OmReadDate $ReadDate) { return $false }
+    if ($ChatKey -and $Seen -and $Seen[$ChatKey]) {
+        $s = $Seen[$ChatKey]
+        if (([string]$s.Table -gt $Table) -or (([string]$s.Table -eq $Table) -and ([long]$s.Id -gt $LogId))) { return $false }
+    }
+    $true
+}
+
 # one row of a month table -> a message. $Rooms: room key -> room name.
 function ConvertTo-OmMessage($Row, [string]$Table, [hashtable]$Rooms) {
     $when = Get-Date
@@ -165,7 +199,9 @@ function ConvertTo-OmMessage($Row, [string]$Table, [hashtable]$Rooms) {
     $text = if ($isFile -and $fileName) { "[file] $fileName" } else { ConvertFrom-OmText ([string]$Row.message) }
     [pscustomobject]@{
         Id = "$Table`:$($Row.log_id)"; Table = $Table; LogId = [long]$Row.log_id; Time = $when
-        Received = ([string]$Row.type -eq 'R'); Unread = (Test-OmFlag $Row.is_unread)
+        # Received = ([string]$Row.type -eq 'R'); Unread = (Test-OmFlag $Row.is_unread)   # before 2026-12-24 (after 1.5.2): the unread mark alone
+        Received = ([string]$Row.type -eq 'R'); Unread = ((Test-OmFlag $Row.is_unread) -and -not (Test-OmReadDate $Row.readd))
+        ChatKey = (Get-OmChatKey $Row); ReadDate = [string]$Row.readd
         From = $from; IsRoom = $isRoom; RoomKey = $roomKey; Room = $room
         Conversation = $(if ($isRoom) { "room:$roomKey" } else { "user:$from" })
         Name = $(if ($isRoom) { $room } else { $from })
@@ -463,7 +499,10 @@ function Get-OmColumnSql($Paths, [string]$Table) {
     $have = @(Invoke-OmQuery $Paths.Log "pragma table_info(`"$Table`")" | ForEach-Object { [string]$_.name })
     $need = @('log_id', 'created_date', 'created_time', 'type', 'from_name', 'message', 'is_unread' | Where-Object { $have -notcontains $_ })
     if ($need.Count) { throw "Output Messenger's log has a layout this app does not know (table $Table has no $($need -join ', '))" }
-    $opt = @('is_file', 'file_name', 'groupchat_key' | ForEach-Object { if ($have -contains $_) { $_ } else { "null as $_" } })
+    # $opt = @('is_file', 'file_name', 'groupchat_key' | ForEach-Object { if ($have -contains $_) { $_ } else { "null as $_" } })   # before 2026-12-24 (after 1.5.2)
+    # 2026-12-24: user_id (whose chat) and the time the message was read, for telling a stale unread mark
+    $opt = @('is_file', 'file_name', 'groupchat_key', 'user_id' | ForEach-Object { if ($have -contains $_) { $_ } else { "null as $_" } })
+    $opt += $(if ($have -contains 'message_read_date') { 'cast(message_read_date as text) as readd' } else { 'null as readd' })
     $sql = "log_id, cast(created_date as text) as d, cast(created_time as text) as t, type, from_name, message, is_unread, $($opt -join ', ')"
     $script:OmColumnCache[$key] = $sql
     $sql
@@ -540,6 +579,17 @@ function Get-OmNewMessages($Paths, [string]$Mark, [hashtable]$Rooms, [datetime]$
     @{ Mark = $newMark; Messages = $out.ToArray(); Reset = $false }
 }
 
+# 2026-12-24 (after 1.5.2): chat -> @{ Table; Id }, the last row from month $FromTable on that shows you were in that
+# chat: a message you wrote there, or one the log has a read time for. One query per month.
+function Get-OmLastSeen($Paths, [string]$FromTable) {
+    $seen = @{}
+    foreach ($t in @(Get-OmTables $Paths | Where-Object { $_ -ge $FromTable })) {   # oldest month first: a later month takes the place of an earlier one
+        $rows = @(Invoke-OmQuery $Paths.Log "select groupchat_key, user_id, max(log_id) as m from (select $(Get-OmColumnSql $Paths $t) from `"$t`") where type = 'S' or (readd is not null and readd <> '' and readd not like '1900%' and readd not like '0001%') group by groupchat_key, user_id")
+        foreach ($r in $rows) { $k = Get-OmChatKey $r; if ($k) { $seen[$k] = @{ Table = $t; Id = [long]$r.m } } }
+    }
+    $seen
+}
+
 # the messages you received in the last $Days days and have not read yet
 function Get-OmUnread($Paths, [int]$Days, [hashtable]$Rooms) {
     # $since = (Get-Date).Date.AddDays(-[Math]::Max(0, $Days))   # before the break tests (2026-12-23): a huge number of days was an error
@@ -548,9 +598,13 @@ function Get-OmUnread($Paths, [int]$Days, [hashtable]$Rooms) {
     $out = New-Object System.Collections.ArrayList
     foreach ($t in @(Get-OmTables $Paths | Where-Object { $_ -ge $first })) {
         $rows = @(Invoke-OmQuery $Paths.Log "select $(Get-OmColumnSql $Paths $t) from `"$t`" where type = 'R' and is_unread = 1 and created_date >= @d order by log_id limit 500" @{ d = $since.ToString('yyyy-MM-dd') })
-        foreach ($r in $rows) { $m = ConvertTo-OmMessage $r $t $Rooms; if ($m.Text -or $m.IsFile) { [void]$out.Add($m) } }
+        # foreach ($r in $rows) { $m = ConvertTo-OmMessage $r $t $Rooms; if ($m.Text -or $m.IsFile) { [void]$out.Add($m) } }   # before 2026-12-24 (after 1.5.2): the unread mark alone
+        foreach ($r in $rows) { $m = ConvertTo-OmMessage $r $t $Rooms; if ($m.Unread -and ($m.Text -or $m.IsFile)) { [void]$out.Add($m) } }
     }
-    $out.ToArray()
+    if (-not $out.Count) { return @() }
+    # 2026-12-24 (after 1.5.2): not the ones a later row in the same chat shows you have been past
+    $seen = Get-OmLastSeen $Paths $first
+    @($out.ToArray() | Where-Object { Test-OmReallyUnread $_.Table $_.LogId $_.ChatKey $_.ReadDate $seen })
 }
 
 # which of these messages ('M202612:645', ...) are still unread: the ids, in one query per month however many cards
@@ -561,10 +615,24 @@ function Get-OmUnreadIds($Paths, [string[]]$Ids) {
     foreach ($id in @($Ids)) { if ($id -match '^(M\d{6}):(\d+)$') { if (-not $byTable[$Matches[1]]) { $byTable[$Matches[1]] = New-Object System.Collections.ArrayList }; [void]$byTable[$Matches[1]].Add([long]$Matches[2]) } }
     if (-not $byTable.Count) { return @() }
     $have = @(Get-OmTables $Paths)
+    <# before 2026-12-24 (after 1.5.2): the unread mark alone
     foreach ($t in $byTable.Keys) {
         if ($have -notcontains $t) { continue }
         foreach ($r in @(Invoke-OmQuery $Paths.Log "select log_id from `"$t`" where is_unread = 1 and log_id in ($($byTable[$t] -join ','))")) { [void]$out.Add("$t`:$($r.log_id)") }
     }
+    $out.ToArray()
+    #>
+    # 2026-12-24 (after 1.5.2): a message with a stale unread mark is not unread (see "is it really unread?" above)
+    $cand = New-Object System.Collections.ArrayList
+    foreach ($t in @($byTable.Keys | Sort-Object)) {
+        if ($have -notcontains $t) { continue }
+        foreach ($r in @(Invoke-OmQuery $Paths.Log "select $(Get-OmColumnSql $Paths $t) from `"$t`" where is_unread = 1 and log_id in ($($byTable[$t] -join ',')) order by log_id")) {
+            if (-not (Test-OmReadDate $r.readd)) { [void]$cand.Add(@{ Table = $t; Id = [long]$r.log_id; Key = (Get-OmChatKey $r) }) }
+        }
+    }
+    if (-not $cand.Count) { return @() }
+    $seen = Get-OmLastSeen $Paths ([string]$cand[0].Table)
+    foreach ($c in $cand) { if (Test-OmReallyUnread $c.Table $c.Id $c.Key $null $seen) { [void]$out.Add("$($c.Table):$($c.Id)") } }
     $out.ToArray()
 }
 

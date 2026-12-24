@@ -52,6 +52,7 @@ If you use Output Messenger, the app can also show your unread chat messages. It
 - The morning briefing lists who has unread messages for you, and **Recent updates** shows the messages in purple. Every message you receive is listed there, also one you had already read in Output Messenger; a card pops up only for messages you have not read yet.
 - **Clear viewed chats:** the button at the bottom of Recent updates takes out the purple rows you have already read in Output Messenger. To have them leave by themselves, tick **Settings…** > **Output Messenger** > **Clear viewed chats from Recent updates**. Nothing is deleted in Output Messenger.
 - **Open chat** shows Output Messenger's window, also when it is minimized or closed to the tray. It cannot jump to one person's chat; pick the person there.
+- A message counts as unread only while nothing in Output Messenger shows you have read it. An old message that Output Messenger itself left marked unread no longer stays in the briefing (1.5.3).
 - It only reads the messages Output Messenger has saved on your own PC. It doesn't send anything, and it needs no password.
 
 ## Staying on track
