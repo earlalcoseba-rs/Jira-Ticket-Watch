@@ -104,3 +104,5 @@ powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\Jira Ticket Wa
 - When the API token expires, the **Sign in to Jira** window opens by itself so you can paste a new one. You can also open it any time: tray icon > **Settings…** > **Jira** > **Change sign-in...**.
 
 Problems? Details are in `%LOCALAPPDATA%\JiraTicketWatch\watcher.log`.
+
+Made by **Earl Alcoseba**. The app and its newest version: <https://github.com/earlalcoseba-rs/Jira-Ticket-Watch> (also under tray icon > **Settings…** > **About**, with a **Copy link** button for passing it on).

@@ -101,6 +101,11 @@ namespace JMW {
 catch { $script:CardsAvailable = $false }
 
 $AppName  = 'Jira Ticket Watch'
+# 2026-12-29 (1.5.8), Earl: "in the about, can you add the repo where this can be downloaded". Who made the app and
+# where it is published, shown under Settings > About. $AppHome stays the same when someone points UpdateRepo at a
+# copy of their own.
+$AppAuthor = 'Earl Alcoseba'
+$AppHome   = 'https://github.com/earlalcoseba-rs/Jira-Ticket-Watch'
 $AppId    = 'ADH.JiraTicketWatch'
 $AppDir   = $PSScriptRoot
 $StateDir = Join-Path $env:LOCALAPPDATA 'JiraTicketWatch'
@@ -145,7 +150,8 @@ $SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment t
 # $AppVersion = '1.5.4'   # 2026-12-24: a click on the tray icon checks now and says what it found; shorter tray menu; Clear cache and Clear memory under Settings > Maintenance
 # $AppVersion = '1.5.5'   # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
 # $AppVersion = '1.5.6'   # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
-$AppVersion = '1.5.7'     # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
+# $AppVersion = '1.5.7'   # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
+$AppVersion = '1.5.8'     # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -4087,6 +4093,7 @@ $SettingsTabs = @(
     @{ Id = 'windows'; Text = 'Windows' }
     @{ Id = 'updates'; Text = 'Updates' }
     @{ Id = 'care'; Text = 'Maintenance' }   # 2026-12-24 (after 1.5.3): Clear cache and Clear memory, moved here from the tray menu
+    @{ Id = 'about'; Text = 'About' }        # 2026-12-29 (after 1.5.7): version, who made it, where to download it
 )
 
 # one tab's page: a panel to the right of the tab names; only the page of the tab in view is shown
@@ -4275,6 +4282,31 @@ function Show-SettingsWindow {
     $rs = New-PillButton 'Run setup again' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 140 28
     $rs.add_Click({ $this.FindForm().Close(); Show-SetupWindow -Again })
     $y = Add-SettingsRow $pn 'Setup' $rs $y 'The first-time questions, step by step'
+    $pn.Tag = $y
+
+    # About (2026-12-29, after 1.5.7): the version, who made the app, and the page it can be downloaded from. The link
+    # opens in the browser; Copy link puts it on the clipboard, for passing the app on. Nothing here is saved.
+    $pn = New-SettingsPage $f 'about' $px $top $W
+    $y = Add-SettingsHeading $pn 'About' 0
+    $an = New-CardLabel $AppName (Get-UiFont Semibold 13) ($script:P.Title); $an.SetBounds(24, $y, $W - 48, 28); $pn.Controls.Add($an)
+    $ad = New-CardLabel 'Shows your Jira updates as they happen.' (Get-UiFont Text 9) ($script:P.Muted); $ad.SetBounds(25, $y + 28, $W - 48, 18); $pn.Controls.Add($ad)
+    $y += 60
+    $aboutVer = if (Test-DevCopy) { "$AppVersion (development copy)" } else { [string]$AppVersion }
+    $av = New-CardLabel $aboutVer (Get-UiFont Text 9.5) ($script:P.Text); $av.SetBounds(0, 0, $cw, 22)
+    $y = Add-SettingsRow $pn 'Version' $av $y ''; $av.Top += 3
+    $ab = New-CardLabel $AppAuthor (Get-UiFont Semibold 9.5) ($script:P.Text); $ab.SetBounds(0, 0, $cw, 22)
+    $y = Add-SettingsRow $pn 'Made by' $ab $y ''; $ab.Top += 3
+    $ui.AboutLink = New-CardLabel ($AppHome -replace '^https?://', '') (Get-UiFont Text 9.5) ($script:P.Link); $ui.AboutLink.SetBounds(0, 0, $cw, 22); $ui.AboutLink.Cursor = 'Hand'
+    $ui.AboutLink.add_Click({ Open-Url $AppHome })
+    $y = Add-SettingsRow $pn 'Download' $ui.AboutLink $y 'The page with the app and how to set it up'; $ui.AboutLink.Top += 3
+    $ac = New-PillButton 'Copy link' $script:P.Pill $script:P.ButtonText (Get-UiFont Text 9) 0 0 110 28
+    $ui.AboutNote = New-CardLabel '' (Get-UiFont Text 9) ($script:P.Muted); $ui.AboutNote.SetBounds(224 + 120, $y + 11, $cw - 120, 20); $pn.Controls.Add($ui.AboutNote)
+    $ac.add_Click({
+            $u = $this.FindForm().Tag
+            try { Set-ClipboardText $AppHome; $u.AboutNote.Text = 'Copied. Paste it to share the app.' }
+            catch { $u.AboutNote.Text = 'Could not copy it.'; Write-Log "Could not copy the download link: $($_.Exception.Message)" }
+        })
+    $y = Add-SettingsRow $pn '' $ac ($y + 6) ''
     $pn.Tag = $y
 
     # every page is as tall as the tallest one (or the tab names), so the window keeps its size from tab to tab
