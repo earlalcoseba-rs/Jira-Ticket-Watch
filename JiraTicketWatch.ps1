@@ -151,7 +151,8 @@ $SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment t
 # $AppVersion = '1.5.5'   # 2026-12-24: how long the note after a click on the tray icon stays is a setting (Settings > Notifications)
 # $AppVersion = '1.5.6'   # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
 # $AppVersion = '1.5.7'   # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
-$AppVersion = '1.5.8'     # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
+# $AppVersion = '1.5.8'   # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
+$AppVersion = '1.5.9'     # 2026-12-30: copy a card's text (Copy link, right-click menu); the morning briefing is a short summary with buttons for the Daily brief and your progress
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -210,6 +211,7 @@ $Defaults = [ordered]@{
     BriefingTime                  = '08:00'
     BriefingWeekdaysOnly          = $true     # Monday to Friday
     BriefingOpacity               = 0.97      # the briefing is a list to read, so almost solid
+    BriefingFull                  = $false    # 2026-12-30 (after 1.5.8): $false = the morning briefing is a short summary with buttons; $true = it lists every ticket, as before
     BriefingJql                   = '(assignee = currentUser() OR reporter = currentUser()) AND statusCategory != Done'
     AutoUpdate                    = $true     # 2026-12-17: install new versions from GitHub by itself, then restart
     UpdateRepo                    = 'earlalcoseba-rs/Jira-Ticket-Watch'   # where new versions come from (GitHub tags vX.Y.Z)
@@ -245,7 +247,7 @@ $script:SettingsProblem = ''
 function Get-Settings {
     $s = [ordered]@{}
     foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there); OutputMessengerCardAll: true/false, true shows a card for every message you receive, also one you have already read in an open chat (that card stays until you close it; false: a card only for unread messages). SetupDone: true once the first-time setup is finished; the app sets it (to see the setup again use Settings > Maintenance > Run setup again). JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
+    $help = 'Edit and save; the app picks changes up on its next check. MyName: your name as Jira shows it (filled in from Jira). IncludeMentionsOnOtherTickets: alert when someone @mentions you on any ticket (false = only your own tickets). JiraSite: your company''s Jira address, e.g. yourcompany.atlassian.net (Set-JiraToken.ps1 fills it in). AlwaysIncludeProjects: project keys whose updates are always yours, e.g. ["HELPDESK"] for your own IT requests. CheckEverySeconds: how often Jira is checked. IgnoreActors: names whose updates you do not want, e.g. "Automation for Jira". NotificationStyle: cards (stay until you close them) or toasts (Windows notifications). MaxVisibleCards: cards shown at once. CardOpacity: 1 = solid, lower = more see-through. CardSound: true/false. Theme: light, dark, or system (match Windows). CheckNoteSeconds: how many seconds the note stays that a click on the tray icon shows (2 to 60). Briefing: the weekday morning list of your open tickets (true/false); BriefingTime: when (24-hour, e.g. 08:00); BriefingWeekdaysOnly: Monday to Friday only; BriefingOpacity: 1 = solid; BriefingJql: which tickets it lists. OutputMessenger: true/false (off until you turn it on, here or in Settings), show unread Output Messenger messages as purple cards, in Recent updates and in the briefing (nothing happens on a PC without Output Messenger); OutputMessengerDays: how many days back the briefing looks for unread messages; OutputMessengerReplies: true/false, suggested replies on those cards (click one to copy it, then paste it in the chat); OutputMessengerClearViewed: true/false, true takes a chat out of Recent updates by itself once you have viewed it in Output Messenger (false: it stays until you press Clear viewed chats there); OutputMessengerCardAll: true/false, true shows a card for every message you receive, also one you have already read in an open chat (that card stays until you close it; false: a card only for unread messages). SetupDone: true once the first-time setup is finished; the app sets it (to see the setup again use Settings > Maintenance > Run setup again). BriefingFull: false = the morning briefing is a short summary (four numbers, and buttons for the Daily brief and your weekly and monthly progress); true = it lists every open ticket, as it did before. JiraEmail + Set-JiraToken.ps1: your Jira sign-in (required; the app gets every update from Jira).'
     # Break tests, 2026-12-23: a settings.json that is empty, cut off or has a typing mistake in it was an error here.
     # At start that ended the app with nothing on screen (and the sign-in task kept starting it again). Now the file is
     # left as it is, the app carries on with the settings it last read (the built-in ones at start), and the log says why.
@@ -767,7 +769,8 @@ function Update-Theme {
     $script:CardStrip = $null
     if ((Test-BriefingOpen) -and $script:BriefingRows) {
         $old = $script:BriefingForm
-        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        # $script:BriefingForm = New-BriefingForm $script:BriefingRows   # before 2026-12-30 (after 1.5.8): always the full list
+        $script:BriefingForm = New-BriefingPopup $script:BriefingRows
         $old.Hide(); [void]$script:CardTrash.Add($old)
     }
     Reset-Hub   # 1.4.0: the tabbed window, in the new theme
@@ -1018,7 +1021,13 @@ function New-CardForm($card) {
     if ($card.Reminder) { $metaText = "Reminder $Dot $metaText" }   # 2026-12-17: back from Remind me later
     # $meta = New-CardLabel $metaText (Get-UiFont Text 9) ($script:P.Muted)   # before 2026-12-23
     $meta = New-CardLabel $metaText $(if ($isOm) { Get-UiFont Semibold 9 } else { Get-UiFont Text 9 }) $(if ($isOm) { $script:P.OmLink } else { $script:P.Muted })
-    $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $iw, 18)
+    # $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $iw, 18)   # before 2026-12-30 (after 1.5.8)
+    # 2026-12-30 (after 1.5.8): a Copy link at the right end of this line (see "copying from a card" below)
+    $hasCopy = $card.Key -ne 'PREVIEW'
+    $meta.AutoEllipsis = $true; $meta.SetBounds($tx, 35, $(if ($hasCopy) { $iw - 58 } else { $iw }), 18)
+    $copy = New-CardLabel 'Copy' (Get-UiFont Text 8.5) $(if ($isOm) { $script:P.OmLink } else { $script:P.Link })
+    $copy.TextAlign = 'MiddleRight'; $copy.Cursor = 'Hand'; $copy.SetBounds($W - 18 - 54, 35, 54, 18); $copy.Visible = $hasCopy
+    $copy.add_Click({ Copy-FromCard (Get-CardKey $this) 'text' })
 
     $full  = Get-CardText $card
     $short = Get-ShortText $full
@@ -1108,11 +1117,79 @@ function New-CardForm($card) {
     $f.Height = $y + 28 + 16
     Set-CardShape $f
     $close = New-CloseCircle { Remove-Card (Get-CardKey $this) }
-    $f.Controls.AddRange(@($close, $icon, $title, $time, $meta, $panel))   # first added is on top: the x sits over the icon's corner
+    # $f.Controls.AddRange(@($close, $icon, $title, $time, $meta, $panel))   # before 2026-12-30 (after 1.5.8)
+    $f.Controls.AddRange(@($close, $icon, $title, $time, $copy, $meta, $panel))   # first added is on top: the x sits over the icon's corner
     # 1.5.0: buttons and the x paint the card's color behind their rounded corners; on a purple card that is the purple
     if ($isOm) { foreach ($c in @($f.Controls)) { if ($c -is [Windows.Forms.Label] -and $c.BackColor -eq $script:P.Back) { $c.BackColor = $f.BackColor } } }
     Register-CloseHover $f $close
+    # 2026-12-30 (after 1.5.8): a right-click on the card offers what can be copied from it. Not on its buttons and
+    # links (the ones with the hand): Windows counts a right-click on those as a click, so they would also do their job.
+    if ($hasCopy) {
+        $f.Tag.Copy = $copy
+        $onRight = { param($sender, $evt) if ($evt.Button -eq 'Right') { Show-CardCopyMenu (Get-CardKey $sender) $sender $evt.Location } }
+        foreach ($ctl in (@($f) + @($f.Controls) + @($f.Controls | ForEach-Object { $_.Controls }))) {
+            if ($ctl -and $ctl.Cursor -ne [Windows.Forms.Cursors]::Hand) { $ctl.add_MouseUp($onRight) }
+        }
+    }
     $f
+}
+
+# ---- copying from a card (2026-12-30, after 1.5.8). Earl: "I would like to copy text from the notifications".
+# A card never takes the keyboard from the window you are typing in, so its text cannot be selected with the mouse
+# and Ctrl+C. Instead the Copy link on the card copies all of its text (also the part behind Show more), and a
+# right-click anywhere on the card offers the text, the ticket number or the ticket's link.
+function Get-CardCopyChoices($card) {
+    if (-not $card) { return @() }
+    if (Test-OmEvent @($card.Events)[-1]) { return @(@{ Text = 'Copy text'; What = 'text' }) }
+    @(@{ Text = 'Copy text'; What = 'text' }, @{ Text = 'Copy ticket number'; What = 'key' }, @{ Text = 'Copy link to the ticket'; What = 'link' })
+}
+
+function Get-CardCopyText($card, [string]$What = 'text') {
+    if (-not $card -or -not @($card.Events).Count) { return '' }
+    $last = @($card.Events)[-1]
+    $t = switch ($What) {
+        'key'   { if (Test-OmEvent $last) { '' } else { [string]$card.Key } }
+        'link'  { if (Test-OmEvent $last) { '' } else { [string]$last.Url } }
+        default { [string](Get-CardText $card) }
+    }
+    ([string]$t -replace '\r?\n', "`r`n").Trim()   # line ends as Notepad, Outlook and chat boxes expect them
+}
+
+$script:CopyNote = $null   # the card's Copy link while it says Copied, and until when
+function Copy-FromCard([string]$k, [string]$What = 'text') {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    $text = Get-CardCopyText $card $What
+    if (-not $text) { return }
+    $said = 'Copied'
+    try { Set-ClipboardText $text }
+    catch { Write-Log "Could not copy from the card: $($_.Exception.Message)"; $said = 'Not copied' }
+    $f = $card.Form
+    if ($f -and -not $f.IsDisposed -and $f.Tag -is [hashtable] -and $f.Tag.Copy) {
+        $f.Tag.Copy.Text = $said
+        $script:CopyNote = @{ Label = $f.Tag.Copy; Until = (Get-Date).AddSeconds(2) }
+    }
+}
+
+# the Copy link says Copied for 2 seconds (called from Invoke-CardTick, once a second)
+function Invoke-CopyNoteTick {
+    $n = $script:CopyNote
+    if (-not $n -or (Get-Date) -lt $n.Until) { return }
+    $script:CopyNote = $null
+    if ($n.Label -and -not $n.Label.IsDisposed) { $n.Label.Text = 'Copy' }
+}
+
+function Show-CardCopyMenu([string]$k, $anchor, $at) {
+    $card = $script:CardMap[$k]
+    if (-not $card) { return }
+    $m = New-Object Windows.Forms.ContextMenuStrip
+    $m.ShowImageMargin = $false; $m.BackColor = $script:P.Back; $m.ForeColor = $script:P.Text; $m.Font = Get-UiFont Text 9.5
+    foreach ($c in @(Get-CardCopyChoices $card)) {
+        $it = $m.Items.Add($c.Text, $null, { Copy-FromCard $this.Tag.Key $this.Tag.What })
+        $it.Tag = @{ Key = $k; What = $c.What }; $it.ForeColor = $script:P.Text
+    }
+    $script:CardCopyMenu = $m   # kept so a test can look at it
+    $m.Show($anchor, $at)
 }
 
 function Get-CardStrip {
@@ -1190,7 +1267,8 @@ function Set-NextStep([string]$k, [string]$Text) {
     if ($script:CardMap[$k]) { Remove-CardForm $script:CardMap[$k] }
     if ((Test-BriefingOpen) -and $script:BriefingRows) {
         $old = $script:BriefingForm
-        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        # $script:BriefingForm = New-BriefingForm $script:BriefingRows   # before 2026-12-30 (after 1.5.8): always the full list
+        $script:BriefingForm = New-BriefingPopup $script:BriefingRows
         $old.Hide(); [void]$script:CardTrash.Add($old)
     }
     Update-HubTab 'brief'   # 1.4.0: the Daily brief tab shows it too (its signature includes the notes)
@@ -1656,6 +1734,7 @@ function Invoke-CardTick {
         }
         Invoke-FocusTick      # 2026-12-17: countdown and the end of a focus session
         Invoke-ReminderTick   # 2026-12-17: cards whose Remind me later time has come
+        Invoke-CopyNoteTick   # 2026-12-30 (after 1.5.8): a card's Copy link goes back from Copied to Copy
         # Invoke-ProgressTick   # 1.3.0: Your progress numbers arriving from the background (before 2026-12-21)
         Invoke-BackgroundTick   # 1.4.0: the brief and progress data arriving from the background
         Invoke-BriefingTick
@@ -1843,7 +1922,8 @@ function Update-OmUnread($p) {
     if (-not $script:IsMainApp) { return }
     if ((Test-BriefingOpen) -and $script:BriefingRows) {
         $old = $script:BriefingForm
-        $script:BriefingForm = New-BriefingForm $script:BriefingRows
+        # $script:BriefingForm = New-BriefingForm $script:BriefingRows   # before 2026-12-30 (after 1.5.8): always the full list
+        $script:BriefingForm = New-BriefingPopup $script:BriefingRows
         $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack
     }
     Update-HubTab 'brief'
@@ -2598,6 +2678,124 @@ function New-BriefingForm($rows) {
     $f
 }
 
+# ---- the short morning briefing (2026-12-30, after 1.5.8)
+# Earl: "for the daily brief, no need to show the daily brief. just a button for the daily brief to see it, along
+# with weekly progress and monthly progress ... it feels overwhelming to see all tickets details, so I'd rather just
+# see a summary and a see more if I want to see all the tickets pending."
+# So the morning briefing is now a small card: four numbers (open, overdue, due in 7 days, waiting on you), one line
+# for unread Output Messenger messages, and three buttons that open the window on the Daily brief (every ticket, as
+# the briefing listed them before), My weekly progress or My monthly progress. Opening the window closes the card.
+# With BriefingFull = true in the settings the briefing lists every ticket, as before (New-BriefingForm, above).
+$BriefingSummaryWidth = 440
+
+function Test-BriefingFull { [bool](ConvertTo-SettingFlag $script:S.BriefingFull $false) }
+
+# the four numbers; counted the same way as the first line of Get-BriefingSummary
+function Get-BriefingCounts($rows) {
+    $today = (Get-Date).Date
+    $rows = @($rows | Where-Object { $_ })
+    [pscustomobject]@{
+        Open    = $rows.Count
+        Overdue = @($rows | Where-Object { $_.Due -and $_.Due -lt $today }).Count
+        Soon    = @($rows | Where-Object { $_.Due -and $_.Due -ge $today -and ($_.Due - $today).Days -le 6 }).Count
+        Waiting = @($rows | Where-Object { $_.WaitingOnYou }).Count
+    }
+}
+
+function Close-BriefingPopup {
+    if (-not (Test-BriefingOpen)) { return }
+    $f = $script:BriefingForm
+    $f.Hide(); [void]$script:CardTrash.Add($f); $script:BriefingForm = $null
+    Update-CardStack
+}
+
+# a button or a number on the short briefing: the window opens on that tab, and the briefing has done its job
+function Open-BriefingWindow([string]$Tab) {
+    Close-BriefingPopup
+    Show-Hub $Tab
+}
+
+function New-BriefingSummaryForm($rows) {
+    $W = $BriefingSummaryWidth; $pad = 18
+    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $f = New-Object JMW.CardForm
+    $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.BackColor = $script:P.Back; $f.Width = $W; $f.Text = "$AppName - today's briefing"
+    $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
+    $n = Get-BriefingCounts $rows
+
+    $hello = if ((Get-Date).Hour -lt 12) { 'Good morning' } elseif ((Get-Date).Hour -lt 17) { 'Good afternoon' } else { 'Good evening' }
+    $title = New-CardLabel $hello (Get-UiFont Semibold 12) ($script:P.Text)
+    $title.SetBounds($pad, 14, $W - $pad - 50, 26)
+    $subText = if ($n.Open) { "$((Get-Date).ToString('dddd, MMMM d')) $Dot your open tickets" } else { "$((Get-Date).ToString('dddd, MMMM d')) $Dot no open tickets, enjoy the day" }
+    $sub = New-CardLabel $subText (Get-UiFont Text 9) ($script:P.Muted)
+    $sub.SetBounds($pad + 1, 40, $W - 2 * $pad, 18)
+    $close = New-CloseCircle { Close-BriefingPopup }
+    $close.Visible = $true; $close.SetBounds($W - 34, 14, 20, 20)
+    $f.Controls.AddRange(@($title, $sub, $close))
+
+    # the four numbers; a click on one opens the Daily brief
+    $y = 68
+    $red = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(255, 105, 97) } else { [Drawing.Color]::FromArgb(196, 36, 36) }
+    $tiles = @(
+        @{ N = $n.Open; Text = 'Open'; Color = $script:P.Text }
+        @{ N = $n.Overdue; Text = 'Overdue'; Color = $(if ($n.Overdue) { $red } else { $script:P.Text }) }
+        @{ N = $n.Soon; Text = 'Due in 7 days'; Color = $script:P.Text }
+        @{ N = $n.Waiting; Text = 'Waiting on you'; Color = $(if ($n.Waiting) { $script:P.Link } else { $script:P.Text }) }
+    )
+    $gap = 8; $tw = [int](($W - 2 * $pad - 3 * $gap) / 4); $th = 62; $tx = $pad
+    $tip = New-Object Windows.Forms.ToolTip; $tip.ShowAlways = $true; $tip.InitialDelay = 400
+    $open = { Open-BriefingWindow 'brief' }
+    foreach ($t in $tiles) {
+        $tile = New-Object Windows.Forms.Panel
+        $tile.BackColor = $script:P.Hover; $tile.SetBounds($tx, $y, $tw, $th); $tile.Cursor = 'Hand'
+        $tile.Region = New-Object Drawing.Region (Get-RoundPath $tw $th $CardRadius)
+        $num = New-CardLabel ([string]$t.N) (Get-UiFont Semibold 17) $t.Color
+        $num.TextAlign = 'MiddleCenter'; $num.SetBounds(0, 6, $tw, 32); $num.Cursor = 'Hand'
+        $cap = New-CardLabel $t.Text (Get-UiFont Text 8.5) ($script:P.Muted)
+        $cap.TextAlign = 'MiddleCenter'; $cap.SetBounds(0, 38, $tw, 18); $cap.Cursor = 'Hand'
+        foreach ($c in @($tile, $num, $cap)) { $c.add_Click($open); $tip.SetToolTip($c, 'Open the Daily brief') }
+        $tile.Controls.AddRange(@($num, $cap))
+        $f.Controls.Add($tile)
+        $tx += $tw + $gap
+    }
+    $y += $th + 12
+
+    # Output Messenger, when it is on: one line, a click opens the chat
+    if (Test-OmOn) {
+        $omText = if (Test-OmHidden) { 'sign in to see your messages' } elseif ($null -ne $script:OmConvs) { Get-OmSummaryLine @($script:OmConvs) $Dot } else { '' }
+        if ($omText) {
+            $omColor = if (-not (Test-OmHidden) -and @($script:OmConvs).Count) { $script:P.OmLink } else { $script:P.Muted }
+            $om = New-CardLabel "Output Messenger $Dot $omText" (Get-UiFont Semibold 9) $omColor
+            $om.AutoEllipsis = $true; $om.Cursor = 'Hand'; $om.SetBounds($pad + 1, $y - 2, $W - 2 * $pad, 20)
+            $om.add_Click({ Open-OutputMessenger })
+            $f.Controls.Add($om); $y += 26
+        }
+    }
+
+    # what to open: every ticket (the Daily brief), or how the week or the month is going
+    $bx = $pad
+    foreach ($b in @(@('Daily brief', 'brief', 116), @('Weekly progress', 'week', 132), @('Monthly progress', 'month', 140))) {
+        $main = $b[1] -eq 'brief'
+        $btn = New-PillButton $b[0] $(if ($main) { $script:P.Accent } else { $script:P.Pill }) $(if ($main) { [Drawing.Color]::White } else { $script:P.ButtonText }) $(if ($main) { Get-UiFont Semibold 9 } else { Get-UiFont Text 9 }) $bx $y $b[2] 30
+        $btn.Tag.Tab = $b[1]
+        $btn.add_Click({ Open-BriefingWindow $this.Tag.Tab })
+        $f.Controls.Add($btn); $bx += $b[2] + 8
+    }
+    $f.Height = $y + 30 + 16
+    $f.Tag = @{ Tip = $tip; Summary = $true }   # keeps the tooltips alive with the card
+    $bo = 0.97; try { $bo = [double]$script:S.BriefingOpacity } catch { }
+    Set-CardShape $f
+    $f.Opacity = [Math]::Min(1.0, [Math]::Max(0.5, $bo))
+    $f.Location = New-Object Drawing.Point ($wa.Right - $W - 14), ($wa.Bottom - $f.Height - 14)   # bottom-right; Update-CardStack keeps it there
+    $f
+}
+
+# the morning briefing as the settings ask for it: the short summary, or every ticket (BriefingFull)
+function New-BriefingPopup($rows) {
+    if (Test-BriefingFull) { New-BriefingForm $rows } else { New-BriefingSummaryForm $rows }
+}
+
 # 1.4.0 (2026-12-21): the briefing loads in the background and shows when it arrives (Complete-BriefingFetch).
 # $Show: 'auto' = the morning briefing (sound, counts as today's), 'manual' = asked for (no sound), '' = only for the
 # Daily brief tab. Returns $false when it can't start (not signed in).
@@ -2625,7 +2823,8 @@ function Complete-BriefingFetch($raw, [string]$err, $ctx) {
     $rows = @(ConvertTo-BriefingRows $raw)
     $script:BriefingRows = $rows; $script:BriefingAt = Get-Date; $script:BriefError = ''
     if ($show) {
-        $f = New-BriefingForm $rows
+        # $f = New-BriefingForm $rows   # before 2026-12-30 (after 1.5.8): always the full list
+        $f = New-BriefingPopup $rows
         if (Test-BriefingOpen) { $script:BriefingForm.Hide(); [void]$script:CardTrash.Add($script:BriefingForm) }
         $script:BriefingForm = $f
         Update-CardStack     # bottom-right, with any notification cards above it
@@ -2637,7 +2836,8 @@ function Complete-BriefingFetch($raw, [string]$err, $ctx) {
     }
     elseif (Test-BriefingOpen) {
         # the popup is open: it shows the newer rows too
-        $old = $script:BriefingForm; $script:BriefingForm = New-BriefingForm $rows; $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack
+        # $old = $script:BriefingForm; $script:BriefingForm = New-BriefingForm $rows; $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack   # before 2026-12-30 (after 1.5.8): always the full list
+        $old = $script:BriefingForm; $script:BriefingForm = New-BriefingPopup $rows; $old.Hide(); [void]$script:CardTrash.Add($old); Update-CardStack
     }
     Update-HubTab 'brief'
 }
@@ -4219,6 +4419,9 @@ function Show-SettingsWindow {
     $y = Add-SettingsRow $pn 'Time' $ui.Time $y 'If your PC is off then, it shows the next time the app runs'
     $ui.Weekdays = New-SettingsCheck 'Weekdays only (Monday to Friday)' ([bool]$S0.BriefingWeekdaysOnly) $cw
     $y = Add-SettingsRow $pn '' $ui.Weekdays $y ''
+    # 2026-12-30 (after 1.5.8): the briefing is a short summary unless this is ticked
+    $ui.BriefFull = New-SettingsCheck 'List every ticket in the briefing' ([bool](ConvertTo-SettingFlag $S0.BriefingFull $false)) $cw
+    $y = Add-SettingsRow $pn '' $ui.BriefFull $y 'Off: a short summary, with buttons to see more'
     $pn.Tag = $y
 
     # Output Messenger (1.5.0, 2026-12-23): off until you tick it
@@ -4427,6 +4630,7 @@ function Save-SettingsWindow($f) {
         OutputMessengerClearViewed    = [bool]$ui.OmClear.Checked   # 2026-12-23 (after 1.5.1)
         CheckNoteSeconds              = [int]$ui.NoteSecs.Value     # 2026-12-24 (after 1.5.4)
         OutputMessengerCardAll        = [bool]$ui.OmCardAll.Checked # 2026-12-24 (after 1.5.5)
+        BriefingFull                  = [bool]$ui.BriefFull.Checked # 2026-12-30 (after 1.5.8)
     }
     # 2026-12-21: start at sign-in is not in settings.json: it is the shortcut and task themselves
     if ([bool]$ui.Autostart.Checked -ne [bool]$ui.AutostartWas) {

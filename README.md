@@ -10,6 +10,7 @@ Made by **Earl Alcoseba**. Download: <https://github.com/earlalcoseba-rs/Jira-Ti
 - Cards appear in the bottom-right corner and **stay until you close them**: the **×**, **Open ticket** (opens Jira and closes the card), or **Dismiss all**.
 - New cards stack **on top** of older ones. Each ticket gets one card; more updates on the same ticket are added to its card ("2 updates · latest 4:50 PM").
 - **Show more** opens the whole comment and every field change in the card; long notes scroll. **Show less** folds it back.
+- **Copy** (1.5.9, 2026-12-30): the **Copy** link on a card (right of the line under the title) copies all of the card's text, also the part behind **Show more**, and says "Copied" for 2 seconds. A right-click on the card (not on its buttons and links) offers **Copy text**, **Copy ticket number** and **Copy link to the ticket**; an Output Messenger card offers its text only. A card never takes the keyboard from the window you are typing in, which is why its text cannot be selected with the mouse and Ctrl+C. Functions: `Get-CardCopyText`, `Copy-FromCard`, `Show-CardCopyMenu`.
 - Up to 5 cards show at once (`MaxVisibleCards` in Settings). Older ones wait behind a "+N more" line; clicking it opens Recent updates.
 - During **Do not disturb**, a presentation or a full-screen app, cards are held and appear afterwards.
 - Cards you haven't closed come back after a restart or sign-in.
@@ -26,6 +27,7 @@ Made by **Earl Alcoseba**. Download: <https://github.com/earlalcoseba-rs/Jira-Ti
 
 ## Morning briefing
 - **Monday to Friday at 8:00 AM** a briefing appears in the bottom-right corner (notification cards stack above it). If the PC was off or asleep at 8, it appears the first time the app runs after that on a weekday. Once a day.
+- **A short summary** (1.5.9, 2026-12-30; before, the briefing listed every ticket): the briefing is a small card with four numbers (open, overdue, due in 7 days, waiting on you), one line for unread Output Messenger messages when that is on, and three buttons: **Daily brief**, **Weekly progress** and **Monthly progress**. A button opens the tabbed window on that tab and closes the card; a click on a number opens the Daily brief. The points below describe the full list, which is what the **Daily brief** tab shows. To have the briefing itself list every ticket again: **Settings** > **Morning briefing** > **List every ticket in the briefing** (`BriefingFull`: true; `New-BriefingForm` is the full list, `New-BriefingSummaryForm` the short card, `New-BriefingPopup` picks).
 - It lists every **open ticket assigned to you or reported by you**, overdue first, then by due date, then priority.
 - **Top summary:** how many are open, overdue, due in the next 7 days and waiting on you; what's due next; which tickets wait on you; which have had no activity for a week.
 - **Each ticket:** key, title, status, priority, whether it's assigned to you or you reported it, and **what was last done**: who, when, and the comment or change. Hover over that line for the whole comment. Click a ticket to open it.

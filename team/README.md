@@ -31,6 +31,7 @@ That's it. The app runs now and every time you sign in to Windows (about a minut
 - Cards **stay until you close them**: the **×** (top left, when you point at the card), **Open ticket** (opens it in Jira and closes the card), or **Dismiss all**.
 - Newer cards stack on top. A ticket gets one card, and later updates on it are added to that card.
 - **Show more** shows the whole comment and every field change.
+- **Copy:** click **Copy** on a card to copy its text: all of it, also what **Show more** would show. Right-click the card for the ticket number or the link to the ticket.
 - You get a card for:
   - comments and changes on tickets assigned to you or reported by you
   - a ticket being assigned to you, or reassigned away from you
@@ -40,7 +41,12 @@ That's it. The app runs now and every time you sign in to Windows (about a minut
 - During **Do not disturb**, a presentation or a full-screen app, cards wait and appear afterwards.
 
 ## Morning briefing
-Monday to Friday at 8:00 AM you get a list of all your open tickets. If your PC was off at 8, it appears the first time the app runs after that.
+Monday to Friday at 8:00 AM a small card shows where you stand, and you pick what to look at. If your PC was off at 8, it appears the first time the app runs after that.
+- **Four numbers:** open, overdue, due in 7 days and waiting on you. Click one to see the tickets.
+- **Three buttons:** **Daily brief** (every open ticket), **Weekly progress** and **Monthly progress**. Each opens the window on that tab.
+- Want the list of every ticket in the briefing itself, as it was up to version 1.5.8? Tray icon > **Settings…** > **Morning briefing** > **List every ticket in the briefing**.
+
+The **Daily brief** lists every open ticket:
 - **At the top:** how many are open, overdue, due this week and waiting on you.
 - **Each ticket:** status, priority, and what was last done: who did it, when, and what they wrote. Hover over that line to read all of it. Click a ticket to open it.
 - **Colors:** the **left bar** is the priority (red High or Highest, amber Medium, blue-gray Low). The **label** is the due date: red when overdue, orange for today or tomorrow, yellow this week.
