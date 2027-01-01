@@ -152,7 +152,8 @@ $SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment t
 # $AppVersion = '1.5.6'   # 2026-12-24: setting for a card for every chat message you receive, also ones read right away (Settings > Output Messenger)
 # $AppVersion = '1.5.7'   # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
 # $AppVersion = '1.5.8'   # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
-$AppVersion = '1.5.9'     # 2026-12-30: copy a card's text (Copy link, right-click menu); the morning briefing is a short summary with buttons for the Daily brief and your progress
+# $AppVersion = '1.5.9'   # 2026-12-30: copy a card's text (Copy link, right-click menu); the morning briefing is a short summary with buttons for the Daily brief and your progress
+$AppVersion = '1.6.0'     # 2027-01-01: a number on the briefing opens the Daily brief showing only those tickets (filter chips, Show all); the window and the lists open at the right of the screen
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -2702,6 +2703,24 @@ function Get-BriefingCounts($rows) {
     }
 }
 
+# 1.6.0 (2027-01-01): the filter chips of the Daily brief; each one's rows are counted as in Get-BriefingCounts
+function Get-BriefingGroups($rows) {
+    $today = (Get-Date).Date
+    $rows = @($rows | Where-Object { $_ })
+    $g = [ordered]@{}
+    $g['all']     = @{ Label = 'All';            Tip = 'Every open ticket';                       Rows = $rows }
+    $g['overdue'] = @{ Label = 'Overdue';        Tip = 'Past their due date';                     Rows = @($rows | Where-Object { $_.Due -and $_.Due -lt $today }) }
+    $g['soon']    = @{ Label = 'Due in 7 days';  Tip = 'Due today or in the next 6 days';         Rows = @($rows | Where-Object { $_.Due -and $_.Due -ge $today -and ($_.Due - $today).Days -le 6 }) }
+    $g['waiting'] = @{ Label = 'Waiting on you'; Tip = 'The newest comment is from someone else'; Rows = @($rows | Where-Object { $_.WaitingOnYou }) }
+    $g
+}
+
+# a chip or "Show all" in the Daily brief: same data, drawn again with the other filter
+function Set-BriefFilter([string]$Id) {
+    $script:BriefFilter = $Id
+    Update-HubTab 'brief'
+}
+
 function Close-BriefingPopup {
     if (-not (Test-BriefingOpen)) { return }
     $f = $script:BriefingForm
@@ -2710,8 +2729,11 @@ function Close-BriefingPopup {
 }
 
 # a button or a number on the short briefing: the window opens on that tab, and the briefing has done its job
-function Open-BriefingWindow([string]$Tab) {
+# function Open-BriefingWindow([string]$Tab) {   # before 1.6.0
+# 1.6.0 (2027-01-01): -Filter, so a number opens the Daily brief with only those tickets (all, overdue, soon, waiting)
+function Open-BriefingWindow([string]$Tab, [string]$Filter = 'all') {
     Close-BriefingPopup
+    $script:BriefFilter = $Filter
     Show-Hub $Tab
 }
 
@@ -2737,11 +2759,12 @@ function New-BriefingSummaryForm($rows) {
     # the four numbers; a click on one opens the Daily brief
     $y = 68
     $red = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(255, 105, 97) } else { [Drawing.Color]::FromArgb(196, 36, 36) }
+    # 1.6.0: each number opens the Daily brief filtered to its own tickets (a 0 opens the whole list)
     $tiles = @(
-        @{ N = $n.Open; Text = 'Open'; Color = $script:P.Text }
-        @{ N = $n.Overdue; Text = 'Overdue'; Color = $(if ($n.Overdue) { $red } else { $script:P.Text }) }
-        @{ N = $n.Soon; Text = 'Due in 7 days'; Color = $script:P.Text }
-        @{ N = $n.Waiting; Text = 'Waiting on you'; Color = $(if ($n.Waiting) { $script:P.Link } else { $script:P.Text }) }
+        @{ N = $n.Open; Text = 'Open'; Color = $script:P.Text; Filter = 'all' }
+        @{ N = $n.Overdue; Text = 'Overdue'; Color = $(if ($n.Overdue) { $red } else { $script:P.Text }); Filter = 'overdue' }
+        @{ N = $n.Soon; Text = 'Due in 7 days'; Color = $script:P.Text; Filter = 'soon' }
+        @{ N = $n.Waiting; Text = 'Waiting on you'; Color = $(if ($n.Waiting) { $script:P.Link } else { $script:P.Text }); Filter = 'waiting' }
     )
     $gap = 8; $tw = [int](($W - 2 * $pad - 3 * $gap) / 4); $th = 62; $tx = $pad
     $tip = New-Object Windows.Forms.ToolTip; $tip.ShowAlways = $true; $tip.InitialDelay = 400
@@ -2754,7 +2777,10 @@ function New-BriefingSummaryForm($rows) {
         $num.TextAlign = 'MiddleCenter'; $num.SetBounds(0, 6, $tw, 32); $num.Cursor = 'Hand'
         $cap = New-CardLabel $t.Text (Get-UiFont Text 8.5) ($script:P.Muted)
         $cap.TextAlign = 'MiddleCenter'; $cap.SetBounds(0, 38, $tw, 18); $cap.Cursor = 'Hand'
-        foreach ($c in @($tile, $num, $cap)) { $c.add_Click($open); $tip.SetToolTip($c, 'Open the Daily brief') }
+        # foreach ($c in @($tile, $num, $cap)) { $c.add_Click($open); $tip.SetToolTip($c, 'Open the Daily brief') }   # before 1.6.0
+        $flt = if ($t.N -and $t.Filter -ne 'all') { $t.Filter } else { 'all' }
+        $tipText = if ($flt -eq 'all') { 'Open the Daily brief' } else { "Show only the $($t.N) $($t.Text.ToLower()) ticket$(if ($t.N -ne 1) { 's' })" }
+        foreach ($c in @($tile, $num, $cap)) { $c.Tag = $flt; $c.add_Click({ Open-BriefingWindow 'brief' $this.Tag }); $tip.SetToolTip($c, $tipText) }
         $tile.Controls.AddRange(@($num, $cap))
         $f.Controls.Add($tile)
         $tx += $tw + $gap
@@ -3546,6 +3572,7 @@ $HubTabs = @(@{ Id = 'brief'; Text = 'Daily brief' }, @{ Id = 'week'; Text = 'My
 $HubW = 680; $HubH = 730
 $BriefFreshMinutes = 10
 $script:Hub = $null
+$script:BriefFilter = 'all'   # 1.6.0: the Daily brief's filter chip (all, overdue, soon, waiting)
 
 function Test-HubOpen { [bool]($script:Hub -and $script:Hub.Form -and -not $script:Hub.Form.IsDisposed) }
 
@@ -3568,7 +3595,10 @@ function New-HubForm {
     $wa = Get-CursorWorkArea
     $W = $HubW; $H = [Math]::Min($HubH, $wa.Height - 40)
     $f = New-Object Windows.Forms.Form
-    $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true
+    # $f.FormBorderStyle = 'None'; $f.StartPosition = 'CenterScreen'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true   # before 1.6.0
+    # 1.6.0 (2027-01-01): opens at the right of the screen, where the briefing and the cards are, not in the middle
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $true; $f.Icon = $script:AppIcon; $f.KeyPreview = $true
+    $f.Location = New-Object Drawing.Point ($wa.Right - $W - 14), ($wa.Bottom - $H - 14)
     $f.Text = $AppName; $f.BackColor = $script:P.Back; $f.Size = New-Object Drawing.Size $W, $H; $f.Font = Get-UiFont Text 9.5
     $f.add_Paint({ param($sender, $evt) Write-CardBorder $sender $evt.Graphics })
     $f.add_KeyDown({ param($sender, $evt)
@@ -3600,7 +3630,7 @@ function New-HubForm {
     }
     Register-WindowDrag $f @()   # drag by the empty strip at the top
     $f.Region = New-Object Drawing.Region (Get-RoundPath $W $H $CardRadius)
-    $f.add_FormClosed({ $script:Hub = $null })
+    $f.add_FormClosed({ $script:Hub = $null; $script:BriefFilter = 'all' })   # 1.6.0: the next open starts on All
 }
 
 function Select-HubTab([string]$Id) {
@@ -3618,7 +3648,9 @@ function Select-HubTab([string]$Id) {
 function Get-HubSignature([string]$Id) {
     # if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')" }   # before 2026-12-23
     # 1.5.0: also drawn again when the unread Output Messenger messages change
-    if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')|$($script:OmSig)" }
+    # if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')|$($script:OmSig)" }   # before 1.6.0
+    # 1.6.0: also drawn again when the filter chip changes
+    if ($Id -eq 'brief') { return "$($script:BriefingAt)|$($script:BriefError)|$(Test-BackgroundBusy 'brief')|$(($script:Notes.Keys | Sort-Object | ForEach-Object { "$_=$($script:Notes[$_])" }) -join ';')|$($script:OmSig)|$($script:BriefFilter)" }
     $r = Get-PeriodRange $Id $script:Hub.Offset[$Id]; $key = Get-PeriodKey $r
     $e = if ($script:PeriodCache) { $script:PeriodCache[$key] } else { $null }
     "$key|$(if ($e) { $e.At })|$($script:PeriodErrors[$key])|$(Test-BackgroundBusy 'period' $key)|$(if ($script:OpenCache) { $script:OpenCache.At })|$(Test-BackgroundBusy 'open')"
@@ -3655,7 +3687,9 @@ function Move-HubPeriod([string]$Id, [int]$By) {
 function Reset-Hub {
     if (-not (Test-HubOpen)) { return }
     $tab = $script:Hub.Tab; $off = $script:Hub.Offset; $loc = $script:Hub.Form.Location
+    $flt = $script:BriefFilter   # 1.6.0: closing resets the filter; a redraw keeps it
     $script:Hub.Form.Close()
+    $script:BriefFilter = $flt
     New-HubForm
     $script:Hub.Offset = $off; $script:Hub.Form.StartPosition = 'Manual'; $script:Hub.Form.Location = $loc
     Select-HubTab $tab
@@ -3692,13 +3726,40 @@ function Write-BriefTab($p) {
         $l = New-CardLabel $msg (Get-UiFont Text 10) ($script:P.Muted); $l.SetBounds($pad, $y + 10, $W - 2 * $pad, 44); $p.Controls.Add($l)
     }
     else {
-        $sumLines = @(Get-BriefingSummary $rows)
-        $bold = Get-UiFont Semibold 9.5; $norm = Get-UiFont Text 9.5
-        for ($i = 0; $i -lt $sumLines.Count; $i++) {
-            $font = if ($i -eq 0) { $bold } else { $norm }
-            $h = Measure-TextHeight $sumLines[$i] $font ($W - 2 * $pad)
-            $l = New-CardLabel $sumLines[$i] $font $(if ($i -eq 0) { $script:P.Text } else { $script:P.Sum2 })
-            $l.SetBounds($pad, $y, $W - 2 * $pad, $h); $p.Controls.Add($l); $y += $h + 2
+        # 1.6.0 (2027-01-01): the counts are filter chips; a click shows only those tickets, "Show all" brings the rest
+        # back. Before, the first summary line gave the counts as text and the list always held every ticket.
+        $groups = Get-BriefingGroups $rows
+        $flt = [string]$script:BriefFilter
+        if (-not $groups.Contains($flt) -or -not $groups[$flt].Rows.Count) { $flt = 'all' }
+        $chipTip = New-Object Windows.Forms.ToolTip; $chipTip.ShowAlways = $true; $chipTip.InitialDelay = 400
+        $red = if ($script:ThemeApplied -eq 'dark') { [Drawing.Color]::FromArgb(255, 105, 97) } else { [Drawing.Color]::FromArgb(196, 36, 36) }
+        $chipFont = Get-UiFont Semibold 9
+        $cx = $pad
+        foreach ($id in $groups.Keys) {
+            $gr = $groups[$id]; $cnt = $gr.Rows.Count
+            $text = "$($gr.Label)  $cnt"
+            $cw = [Windows.Forms.TextRenderer]::MeasureText($text, $chipFont).Width + 24
+            if ($id -eq $flt) { $back = $script:P.Accent; $fore = [Drawing.Color]::White; $tt = "$($gr.Tip) (showing)" }
+            elseif (-not $cnt) { $back = $script:P.Pill; $fore = $script:P.Muted; $tt = "$($gr.Tip): none" }
+            else { $back = $script:P.Pill; $fore = $(if ($id -eq 'overdue') { $red } else { $script:P.ButtonText }); $tt = "$($gr.Tip). Click to show only these." }
+            $chip = New-PillButton $text $back $fore $chipFont $cx $y $cw 28
+            $chip.Tag.Filter = $id
+            if ($id -ne $flt -and $cnt) { $chip.add_Click({ Set-BriefFilter $this.Tag.Filter }) }
+            else { $chip.Cursor = 'Default' }
+            $chipTip.SetToolTip($chip, $tt)
+            $p.Controls.Add($chip)
+            $cx += $cw + 8
+        }
+        $y += 28 + 10
+        # the detail lines (which tickets are overdue, due next, quiet) only with All; a filtered list is its own answer
+        if ($flt -eq 'all') {
+            $sumLines = @(Get-BriefingSummary $rows | Select-Object -Skip 1)
+            $norm = Get-UiFont Text 9.5
+            foreach ($sl in $sumLines) {
+                $h = Measure-TextHeight $sl $norm ($W - 2 * $pad)
+                $l = New-CardLabel $sl $norm $script:P.Sum2
+                $l.SetBounds($pad, $y, $W - 2 * $pad, $h); $p.Controls.Add($l); $y += $h + 2
+            }
         }
         $y += 8
         $sep = New-Object Windows.Forms.Label; $sep.BackColor = $script:P.Sep; $sep.SetBounds(0, $y, $W, 1); $p.Controls.Add($sep); $y += 1
@@ -3709,18 +3770,36 @@ function Write-BriefTab($p) {
             $p.Controls.Add($omp.Panel); $y += $omp.Height
             $sepOm = New-Object Windows.Forms.Label; $sepOm.BackColor = $script:P.Sep; $sepOm.SetBounds(0, $y, $W, 1); $p.Controls.Add($sepOm); $y += 1
         }
-        $bl = New-BriefingList $rows ($W + 2) ($footY - $y)
+        $shown = @($groups[$flt].Rows)
+        $hidden = @($rows | Where-Object { $_ }).Count - $shown.Count
+        $moreH = if ($flt -ne 'all' -and $hidden -gt 0) { 40 } else { 0 }
+        $bl = New-BriefingList $shown ($W + 2) ($footY - $y - $moreH)
         $bl.Panel.Location = New-Object Drawing.Point 0, $y
         $p.Controls.Add($bl.Panel)
-        $p.Tag = $bl.Tip   # keeps the tooltips alive with the tab
+        $p.Tag = @($bl.Tip, $chipTip)   # keeps the tooltips alive with the tab
+        if ($moreH) {
+            # the rest of the list is one click away, not gone
+            $more = New-CardLabel "Show all $($shown.Count + $hidden) tickets ($hidden more)" (Get-UiFont Semibold 9.5) $script:P.Link
+            $more.TextAlign = 'MiddleCenter'; $more.Cursor = 'Hand'; $more.SetBounds(0, $y + $bl.Height, $W, $moreH)
+            $more.add_Click({ Set-BriefFilter 'all' })
+            $more.add_MouseEnter({ $this.BackColor = $script:P.Hover })
+            $more.add_MouseLeave({ $this.BackColor = [Drawing.Color]::Transparent })
+            $p.Controls.Add($more)
+        }
     }
     $status = if ($busy -and $null -ne $rows) { 'Updating from Jira...' }
     elseif ($script:BriefError) { "Last try failed: $($script:BriefError)" }
     elseif ($script:BriefingAt) { "Updated $($script:BriefingAt.ToString('h:mm tt')) $Dot left bar = priority $Dot label = due date $Dot click a ticket to open it" }
     else { '' }
     New-HubFooter $p $status { $script:Hub.Drawn['brief'] = ''; [void](Start-BriefingFetch ''); Update-HubTab 'brief' } $footY ($W - 20 - 96 - 150 - 30)
-    $jql = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($script:S.BriefingJql + ' ORDER BY duedate ASC, priority DESC')
-    $all = New-CardLabel 'Open list in Jira' (Get-UiFont Semibold 9) $script:P.Link
+    # 1.6.0: with a filter chip on, the link opens just those tickets
+    $q = $script:S.BriefingJql; $allText = 'Open list in Jira'
+    if ($null -ne $rows -and $script:BriefFilter -and $script:BriefFilter -ne 'all') {
+        $fr = @((Get-BriefingGroups $rows)[$script:BriefFilter].Rows)
+        if ($fr.Count) { $q = 'key in (' + (($fr | ForEach-Object { $_.Key }) -join ', ') + ')'; $allText = 'Open these in Jira' }
+    }
+    $jql = "https://$($script:S.JiraSite)/issues/?jql=" + [uri]::EscapeDataString($q + ' ORDER BY duedate ASC, priority DESC')
+    $all = New-CardLabel $allText (Get-UiFont Semibold 9) $script:P.Link
     $all.TextAlign = 'MiddleRight'; $all.SetBounds($W - 20 - 96 - 150, $footY + 10, 140, 30); $all.Cursor = 'Hand'; $all.Tag = $jql
     $all.add_Click({ Open-Url $this.Tag })
     $p.Controls.Add($all)
@@ -3898,7 +3977,14 @@ function Show-OpenWindow($f) {
 
 function New-ListForm([string]$Title, [string[]]$Columns) {
     $f  = New-Object Windows.Forms.Form
-    $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'CenterScreen'; $f.Icon = $script:AppIcon
+    # $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'CenterScreen'; $f.Icon = $script:AppIcon   # before 1.6.0
+    # 1.6.0 (2027-01-01): opens at the right of the screen (the width is set after this, so it is placed when it loads)
+    $f.Text = $Title; $f.Width = 1000; $f.Height = 520; $f.StartPosition = 'Manual'; $f.Icon = $script:AppIcon
+    $f.add_Load({
+            $wa = Get-CursorWorkArea
+            $this.Width = [Math]::Min($this.Width, $wa.Width - 28); $this.Height = [Math]::Min($this.Height, $wa.Height - 28)
+            $this.Location = New-Object Drawing.Point ($wa.Right - $this.Width - 14), ($wa.Bottom - $this.Height - 14)
+        })
     $f.Font = Get-UiFont Text 9
     $lv = New-Object Windows.Forms.ListView
     $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.Dock = 'Fill'; $lv.HideSelection = $false; $lv.MultiSelect = $false
