@@ -47,7 +47,7 @@ Monday to Friday at 8:00 AM a small card shows where you stand, and you pick wha
 - Want the list of every ticket in the briefing itself, as it was up to version 1.5.8? Tray icon > **Settings…** > **Morning briefing** > **List every ticket in the briefing**.
 
 The **Daily brief** lists every open ticket:
-- **At the top:** how many are open, overdue, due this week and waiting on you.
+- **At the top:** how many are open, overdue, due this week and waiting on you. Click one of them to list only those tickets; **Show all** under the list brings the rest back.
 - **Each ticket:** status, priority, and what was last done: who did it, when, and what they wrote. Hover over that line to read all of it. Click a ticket to open it.
 - **Colors:** the **left bar** is the priority (red High or Highest, amber Medium, blue-gray Low). The **label** is the due date: red when overdue, orange for today or tomorrow, yellow this week.
 - **Waiting on you:** the newest comment is from someone else, so the next move is probably yours.

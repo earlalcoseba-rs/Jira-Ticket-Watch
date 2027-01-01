@@ -154,7 +154,8 @@ $SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment t
 # $AppVersion = '1.5.8'   # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
 # $AppVersion = '1.5.9'   # 2026-12-30: copy a card's text (Copy link, right-click menu); the morning briefing is a short summary with buttons for the Daily brief and your progress
 # $AppVersion = '1.6.0'   # 2027-01-01: a number on the briefing opens the Daily brief showing only those tickets (filter chips, Show all); the window and the lists open at the right of the screen
-$AppVersion = '1.6.1'     # 2027-01-01: Check for updates is back in the tray menu
+# $AppVersion = '1.6.1'   # 2027-01-01: Check for updates is back in the tray menu
+$AppVersion = '1.6.2'     # 2027-01-01: the Daily brief tab no longer repeats under its chips which tickets are overdue, due next and waiting
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -2395,6 +2396,10 @@ function Get-BriefingData {
 }
 #>
 
+# 2027-01-01 (after 1.6.1): how the line about tickets with no activity starts. The Daily brief tab picks that one line
+# out by it (Write-BriefTab), so the words are kept in one place.
+$BriefQuietLead = 'No activity for a week or more: '
+
 function Get-BriefingSummary($rows) {
     $today = (Get-Date).Date
     $overdue = @($rows | Where-Object { $_.Due -and $_.Due -lt $today })
@@ -2410,7 +2415,8 @@ function Get-BriefingSummary($rows) {
         $lines += "Due next, $label`: " + ((@($upcoming | Where-Object { $_.Due -eq $first }) | ForEach-Object Key) -join ', ')
     }
     if ($waiting.Count) { $lines += 'Waiting on you: ' + (($waiting | ForEach-Object { "$($_.Key) ($($_.WaitingFrom))" }) -join ', ') }
-    if ($quiet.Count) { $lines += 'No activity for a week or more: ' + (($quiet | ForEach-Object Key) -join ', ') }
+    # if ($quiet.Count) { $lines += 'No activity for a week or more: ' + (($quiet | ForEach-Object Key) -join ', ') }   # before 2027-01-01 (after 1.6.1): the words were written here
+    if ($quiet.Count) { $lines += $BriefQuietLead + (($quiet | ForEach-Object Key) -join ', ') }
     $lines
 }
 
@@ -3752,9 +3758,14 @@ function Write-BriefTab($p) {
             $cx += $cw + 8
         }
         $y += 28 + 10
-        # the detail lines (which tickets are overdue, due next, quiet) only with All; a filtered list is its own answer
+        # the detail lines (which tickets are overdue, due next, quiet) only with All; a filtered list is its own answer   # before 2027-01-01 (after 1.6.1)
+        # 2027-01-01 (after 1.6.1), Earl: "Remove them". The lines naming the overdue, due next and waiting tickets said
+        # again what the chips above them say (and a click on a chip lists those tickets), so they are gone from this
+        # tab. The line about tickets with no activity stays, with All only: no chip covers it. The full-list briefing
+        # (New-BriefingForm) has no chips and keeps all of its lines.
         if ($flt -eq 'all') {
-            $sumLines = @(Get-BriefingSummary $rows | Select-Object -Skip 1)
+            # $sumLines = @(Get-BriefingSummary $rows | Select-Object -Skip 1)   # before 2027-01-01 (after 1.6.1): every line but the counts
+            $sumLines = @(Get-BriefingSummary $rows | Where-Object { ([string]$_).StartsWith($BriefQuietLead) })
             $norm = Get-UiFont Text 9.5
             foreach ($sl in $sumLines) {
                 $h = Measure-TextHeight $sl $norm ($W - 2 * $pad)
