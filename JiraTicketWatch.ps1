@@ -153,7 +153,8 @@ $SetupMarkPath = Join-Path $StateDir 'setup.started'   # there from the moment t
 # $AppVersion = '1.5.7'   # 2026-12-24: first-time setup on a new install (sign in, choose how it works) before the app starts watching; Run setup again under Settings > Maintenance
 # $AppVersion = '1.5.8'   # 2026-12-29: Settings > About (version, who made the app, the page it can be downloaded from, Copy link)
 # $AppVersion = '1.5.9'   # 2026-12-30: copy a card's text (Copy link, right-click menu); the morning briefing is a short summary with buttons for the Daily brief and your progress
-$AppVersion = '1.6.0'     # 2027-01-01: a number on the briefing opens the Daily brief showing only those tickets (filter chips, Show all); the window and the lists open at the right of the screen
+# $AppVersion = '1.6.0'   # 2027-01-01: a number on the briefing opens the Daily brief showing only those tickets (filter chips, Show all); the window and the lists open at the right of the screen
+$AppVersion = '1.6.1'     # 2027-01-01: Check for updates is back in the tray menu
 
 $Arrow = [string][char]0x2192   # right arrow, kept out of the file so it stays plain ASCII
 $Dot   = [string][char]0x00B7   # middle dot
@@ -5589,6 +5590,7 @@ function New-TrayMenu {
     $miDismiss = $menu.Items.Add('Dismiss all notifications', $null, { Clear-Cards }); $miDismiss.Name = 'Dismiss'
     [void]$menu.Items.Add('-')
     [void]$menu.Items.Add('Settings...', $null, { Show-SettingsWindow })
+    [void]$menu.Items.Add('Check for updates', $null, { Invoke-UpdateCheck -Manual })   # 1.6.1 (2027-01-01): back in the menu, also still under Settings > Updates
     # [void]$menu.Items.Add('Exit', $null, { Exit-App })   # before 2026-12-24 (after 1.5.6): it has a name now, so it stays during the setup
     $miExit = $menu.Items.Add('Exit', $null, { Exit-App }); $miExit.Name = 'Exit'
     $menu.add_Opening({ param($sender, $evt) Update-TrayMenu $sender })
